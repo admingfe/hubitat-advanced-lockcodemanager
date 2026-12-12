@@ -81,7 +81,7 @@ These came out of the spec review and are built into version 1.
 4. **Hub down when a window opens** would lock a guest out. The reconcile on hub restart adds the code as soon as the hub is back.
 5. **The 15-minute check reads the hub's cached copy of the lock's codes**, not the lock itself, to save the lock's batteries. The app asks the lock for a full code list once a day at 03:30.
 6. **The driver can encrypt `lockCodes`** (driver setting "optEncrypt", currently off). The app decrypts it when needed.
-7. **PINs are stored encrypted** in the app's state, because the app status page shows state in plain text. The UI never shows a PIN, and nothing logs one.
+7. **PINs are stored encrypted** in the app's state, because the app status page shows state in plain text. Nothing logs a PIN. The UI shows one only on request (Show PIN on a code's edit page; Show PINs for the lock's other codes on the Active page), because guests often need reminding of their old PIN. Revealed PINs hide again when you leave the page.
 8. **Duplicate PINs are refused on save**, both against the app's own codes and against codes already on the lock, because the lock rejects them.
 9. **PIN length**: 4 to 8 digits, and the lock's `codeLength` when the driver reports one (this lock does not).
 10. **Reserved range defaults to slots 100 to 149**, well clear of the 18 existing codes. The app also deletes only slots it put on the lock itself, so a badly chosen range can never wipe codes set elsewhere.

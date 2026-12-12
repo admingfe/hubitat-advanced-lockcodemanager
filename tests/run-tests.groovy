@@ -432,6 +432,42 @@ test("the editor survives Hubitat re-sending the page params after Save") { app 
     assert !app.settings.e_name
 }
 
+test("Show PIN reveals a code's PIN on its edit page until you leave the page") { app ->
+    setup(app)
+    app.editPage([id: "a"])
+    assert !app.rendered.any { it.contains("4321") }
+    app.appButtonHandler("btnShowPin")
+    app.rendered.clear()
+    app.editPage([id: "a"])                       // the hub's re-render after the button
+    assert app.rendered.any { it.contains("4321") }
+    app.activePage([:])
+    app.rendered.clear()
+    app.editPage([id: "a"])
+    assert !app.rendered.any { it.contains("4321") }
+    assert !app.logs.any { it.contains("4321") }
+}
+
+test("Active page lists other codes on the lock, PINs hidden until Show PINs") { app ->
+    FakeLock lock = setup(app)
+    lock.slots["7"] = [code: "8080", name: "Old guest"]
+    app.clock = MON(9, 0)
+    app.activePage([:])
+    assert app.rendered.any { it.contains("Old guest") && it.contains("slot 7") }
+    assert !app.rendered.any { it.contains("8080") || it.contains("7777") }
+    app.appButtonHandler("btnShowOthers")
+    app.rendered.clear()
+    app.activePage([:])
+    assert app.rendered.any { it.contains("8080") }
+    assert app.rendered.any { it.contains("7777") }
+    // The app's own code is not listed twice under "other codes".
+    assert !app.rendered.any { it.contains("Cleaner") && it.contains("not managed") }
+    app.logPage([:])
+    app.rendered.clear()
+    app.activePage([:])
+    assert !app.rendered.any { it.contains("8080") }
+    assert !app.logs.any { it.contains("8080") }
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".

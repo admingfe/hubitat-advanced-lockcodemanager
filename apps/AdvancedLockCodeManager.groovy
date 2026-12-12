@@ -6,7 +6,7 @@
  *
  * Safety rules (see docs/spec.md):
  *  - Only slots inside the reserved range are ever touched. Keep the master code outside it.
- *  - Never log or display a PIN.
+ *  - Never log a PIN. Show one only when the owner clicks Show PIN(s); it hides again on leaving the page.
  *  - One command per lock at a time; each is confirmed against the lock's lockCodes before the next.
  */
 
@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.1.2"
+@Field static final String APP_VERSION = "0.2.0"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int MAX_LOG = 100
@@ -469,6 +469,7 @@ String scheduleText(Map c) {
 
 def activePage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
+    state.revealPinId = null
     if (!settings.locks) return settingsPage()
     dynamicPage(name: "activePage", title: "Lock codes: active now", install: true, uninstall: true) {
         navRow("activePage")
@@ -486,11 +487,39 @@ def activePage(params = null) {
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
         if (pending) section { paragraph "${pending.size()} lock command(s) waiting to be confirmed." }
+        otherCodesSection()
+    }
+}
+
+def hideRevealedPins() {
+    state.revealPinId = null
+    state.revealOthers = false
+}
+
+/** Codes on each lock that this app does not manage (e.g. set by the built-in Lock Code Manager). */
+def otherCodesSection() {
+    boolean reveal = state.revealOthers == true
+    section("Other codes on the lock (not managed by this app)") {
+        boolean any = false
+        (settings.locks ?: []).each { lock ->
+            Set mine = ownedSlots(lock.id as String)
+            Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
+            List rows = current.findAll { k, v -> !mine.contains(k as int) }.sort { it.key as int }.collect { k, v ->
+                "${v?.name ?: '(no name)'} - slot ${k} - PIN ${reveal ? (v?.code ?: '?') : '****'}"
+            }
+            if (rows) {
+                any = true
+                paragraph "<b>${lock.displayName}</b><br>" + rows.join("<br>")
+            }
+        }
+        if (!any) paragraph "None."
+        else input "btnShowOthers", "button", title: reveal ? "Hide PINs" : "Show PINs"
     }
 }
 
 def inactivePage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
+    hideRevealedPins()
     dynamicPage(name: "inactivePage", title: "Lock codes: not active now") {
         navRow("inactivePage")
         long t = now()
@@ -514,6 +543,7 @@ def inactivePage(params = null) {
 
 def logPage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
+    hideRevealedPins()
     dynamicPage(name: "logPage", title: "Recent lock code events") {
         navRow("logPage")
         section {
@@ -526,6 +556,7 @@ def logPage(params = null) {
 
 def settingsPage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
+    hideRevealedPins()
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
         navRow("settingsPage")
         section("Locks") {
@@ -572,6 +603,7 @@ String timeSetting(String hm) {
 def loadIntoEditor(String id) {
     clearEditSettings()
     state.editingId = id
+    hideRevealedPins()
     state.editErrors = []
     state.editSaved = false
     Map c = id == "new" ? null : (state.codes ?: [:])[id] as Map
@@ -614,7 +646,11 @@ def editPage(params = null) {
             Map lockOpts = [:]
             (settings.locks ?: []).each { lockOpts[it.id as String] = it.displayName }
             input "e_locks", "enum", title: "Locks", options: lockOpts, multiple: true, required: false
-            if (existing) paragraph "Slot ${existing.slot}"
+            if (existing) {
+                boolean reveal = state.revealPinId == existing.id
+                paragraph "Slot ${existing.slot} - PIN ${reveal ? decrypt(existing.pin as String) : '****'}"
+                input "btnShowPin", "button", title: reveal ? "Hide PIN" : "Show PIN"
+            }
         }
         section("When") {
             input "e_mode", "enum", title: "Mode", options: MODES, required: false, submitOnChange: true
@@ -727,6 +763,8 @@ def deleteFromEditor() {
 }
 
 def appButtonHandler(String btn) {
-    if (btn == "btnSave") saveFromEditor()
+    if (btn == "btnShowPin") state.revealPinId = state.revealPinId == state.editingId ? null : state.editingId
+    else if (btn == "btnShowOthers") state.revealOthers = !(state.revealOthers == true)
+    else if (btn == "btnSave") saveFromEditor()
     else if (btn == "btnDelete") deleteFromEditor()
 }

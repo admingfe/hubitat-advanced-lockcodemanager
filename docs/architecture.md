@@ -37,7 +37,8 @@ All in the app's `state` (persisted by the hub as JSON, so map keys are strings)
 | `inflight` | lockId -> the one command sent and not yet confirmed | Plus `sentAt`. |
 | `owned` | lockId -> slots this app has put on that lock | Only these (plus slots of the app's own codes) are ever deleted. |
 | `log` | newest-first list of `{t, lock, msg}`, max 100 | Shown on the Log page. Never contains a PIN. |
-| `editingId`, `editErrors`, `editSaved` | editor scratch | The editor's inputs are settings named `e_*`. |
+| `editingId`, `editErrors`, `editSaved`, `editorParamsId` | editor scratch | The editor's inputs are settings named `e_*`. `editorParamsId` stops a re-render from resetting the form. |
+| `revealPinId`, `revealOthers` | which PINs are shown right now | Cleared when you leave the page. |
 
 The app is declared `singleThreaded: true`, so the hub never runs two of its handlers at once and these read-modify-write updates cannot race.
 
@@ -46,7 +47,7 @@ The app is declared `singleThreaded: true`, so the hub never runs two of its han
 1. **Only the reserved slot range is touched** (`planActions`, default 100 to 149). The master code and the built-in Lock Code Manager's codes (slots 1 to 18 today) are outside it.
 2. **Only slots the app itself set are deleted** (`ownedSlots`). A code someone else put inside the range is left alone.
 3. **An unreadable PIN on the lock counts as a match**, so a driver that masks PINs cannot cause endless re-sends.
-4. **PINs never appear in logs, notifications or pages.** There is a test that drives a full failure cycle and searches every log line for the PIN.
+4. **PINs never appear in logs or notifications, and pages show them only on request.** A code's edit page has a Show PIN button, and the Active page lists the lock's other codes (for example the built-in Lock Code Manager's) with a Show PINs button. Either hides again when you leave the page. Tests drive a full failure cycle and the reveal buttons and search every log line for the PIN.
 5. **Drift is repaired**: on hub restart and every 15 minutes the full diff runs again, so a missed command or an outage heals itself.
 
 ## The lock, as seen on the hub (Dec 11, 2026)

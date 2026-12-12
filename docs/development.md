@@ -72,7 +72,7 @@ This repo's `local.env` is separate from `C:\github_repos\gfe\local.env`, which 
 
 ## Rules for changes
 
-- Never log or display a PIN. Pass names and slots only to `addLog`, `logDebug` and `notifyOwner`.
+- Never log a PIN. Pass names and slots only to `addLog`, `logDebug` and `notifyOwner`. Pages show a PIN only behind the Show PIN(s) buttons.
 - Keep schedule and diff logic in plain functions with no hub calls, so they stay testable.
 - Stay inside Groovy 2.4: no lambdas (`->` in Java style), no `var`, no `!in`, no `?.[]`.
 - Anything that can delete a code must go through `planActions`, which enforces the reserved range and slot ownership.
