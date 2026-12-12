@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.6.3"
+@Field static final String APP_VERSION = "0.7.1"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -48,6 +48,7 @@ preferences {
     page(name: "editPage")
     page(name: "schedulesPage")
     page(name: "scheduleEditPage")
+    page(name: "importPage")
     page(name: "logPage")
     page(name: "settingsPage")
 }
@@ -158,11 +159,14 @@ Map desiredForLock(Map codes, String lockId, long ms, ZoneId zone) {
  * desiredPins: slot -> PIN. current: slot -> [name:, code:]. A code the driver will not reveal
  * (blank or masked) counts as matching, so an unreadable PIN never causes an endless re-set.
  * owned: slots this app put on the lock. A code in the range that the app did not put there is
- * never deleted, so a badly chosen range cannot wipe codes set elsewhere.
+ * never deleted, so a badly chosen range cannot wipe codes set elsewhere. Owned slots outside
+ * the range (codes taken over by Import, in place) are checked too.
  */
 List planActions(Map desiredPins, Map current, int first, int last, Set owned) {
     List actions = []
-    for (int slot = first; slot <= last; slot++) {
+    TreeSet slots = new TreeSet((first..last).toList())
+    owned.each { slots << (it as int) }
+    for (int slot : slots) {
         String want = desiredPins[slot] as String
         Map have = current[slot] as Map
         if (want != null) {
@@ -880,8 +884,8 @@ def scheduleEditPage(params = null) {
     Map existing = id == "new" ? null : (state.schedules ?: [:])[id] as Map
     dynamicPage(name: "scheduleEditPage", title: existing ? "Edit schedule ${existing.name}" : "Add a schedule") {
         navRow("schedulesPage")
-        if (state.schedEditSaved) section { paragraph "<b>Saved.</b> Codes on this schedule update within a minute." }
-        if (state.schedEditErrors) section { paragraph "<span style='color:#b00'>${(state.schedEditErrors as List).join('<br>')}</span>" }
+        String result = saveResultText(state.schedEditErrors as List, state.schedEditSaved == true, "Codes on this schedule update within a minute.")
+        if (result) section { paragraph result }
         section { input "s_name", "text", title: "Name", required: false }
         int n = Math.min(MAX_WINDOWS, Math.max(1, (settings.s_winCount ?: 1) as int))
         (0..<n).each { i ->
@@ -893,6 +897,7 @@ def scheduleEditPage(params = null) {
         }
         section {
             input "s_winCount", "number", title: "Number of windows", range: "1..${MAX_WINDOWS}", submitOnChange: true, required: false
+            if (result) paragraph result
             input "btnSchedSave", "button", title: "Save schedule"
             if (existing) input "btnSchedDelete", "button", title: "Delete this schedule"
         }
@@ -955,6 +960,73 @@ def logPage(params = null) {
     }
 }
 
+// ----- Import -----
+
+/** "lockId:slot" -> "Name (slot N)" for codes on the lock below the reserved range, not ours. */
+Map importOptions() {
+    Map out = [:]
+    (settings.locks ?: []).each { l ->
+        String lid = l.id as String
+        Set mine = ownedSlots(lid)
+        parseLockCodes(l.currentValue("lockCodes") as String).sort { it.key }.each { k, v ->
+            int slot = k as int
+            if (slot >= slotFirst() || mine.contains(slot)) return
+            if (!((v?.code as String) ==~ /\d{4,8}/)) return          // masked or unreadable: cannot take over
+            out["${lid}:${slot}"] = "${v?.name ?: 'no name'} (slot ${slot})${(settings.locks as List).size() > 1 ? ' on ' + l.displayName : ''}"
+        }
+    }
+    return out
+}
+
+def importPage(params = null) {
+    pinsShownOn("")
+    if (state.pendingSave == "import") flushPendingSave()
+    Map opts = importOptions()
+    if (settings.i_slots == null && !state.importDone) app.updateSetting("i_slots", [type: "enum", value: opts.keySet() as List])
+    dynamicPage(name: "importPage", title: "Import codes already on the lock") {
+        navRow("settingsPage")
+        if (state.importMsg) section { paragraph "<b>${state.importMsg}</b>" }
+        section {
+            paragraph "Before you import: remove this lock from the built-in Lock Code Manager, or both apps will change these slots."
+            paragraph "Each code you tick is taken over where it is: same slot, same PIN, Always on. Nothing is sent to the lock. Afterwards it shows on Active and you can edit it, give it a schedule, or turn it off. Codes in slot ${slotFirst()} and above are never offered. Untick any code you want to keep outside this app, such as your own."
+            if (!opts) paragraph "No codes left to import."
+            else {
+                input "i_slots", "enum", title: "Codes to take over", options: opts, multiple: true, required: false
+                input "btnImport", "button", title: "Take over the ticked codes"
+            }
+        }
+    }
+}
+
+def importCodes() {
+    List picked = ((settings.i_slots ?: []) as List).collect { it as String }
+    Map codes = state.codes ?: [:]
+    int n = 0
+    picked.each { String key ->
+        String lid = key.tokenize(":")[0]
+        int slot = key.tokenize(":")[1] as int
+        def lock = lockById(lid)
+        if (!lock || slot >= slotFirst() || ownedSlots(lid).contains(slot)) return
+        Map have = parseLockCodes(lock.currentValue("lockCodes") as String)[slot] as Map
+        String pin = have?.code as String
+        if (!(pin ==~ /\d{4,8}/)) return
+        String name = ((have.name ?: "Slot ${slot}") as String).trim()
+        if (codes.values().any { (it.name as String).equalsIgnoreCase(name) }) name = "${name} (slot ${slot})"
+        String id = "c${now()}${slot}"
+        codes[id] = [id: id, name: name, pin: encrypt(pin), slot: slot, lockIds: [lid], mode: "always", scheduleId: null,
+                     enabled: true, notifyOnUse: false, startDate: null, endDate: null, windows: [], imported: true]
+        state.codes = codes
+        markOwned(lid, slot, true)
+        addLog(lock.displayName as String, "Took over ${name} in slot ${slot}")
+        n++
+    }
+    state.codes = codes
+    state.importDone = true
+    app.updateSetting("i_slots", [type: "enum", value: []])
+    state.importMsg = "Took over ${n} code${n == 1 ? '' : 's'}. They are on the Active page."
+    sync("import")
+}
+
 def settingsPage(params = null) {
     pinsShownOn("")
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
@@ -969,6 +1041,9 @@ def settingsPage(params = null) {
         }
         section("Notifications") {
             input "notifyDevices", "capability.notification", title: "Send notices to (lock problems, and uses of codes set to Notify on use)", multiple: true, required: false
+        }
+        section("Move codes from Lock Code Manager") {
+            href(name: "nav_import", page: "importPage", title: "Import codes already on the lock", description: "Takes them over in their current slots. Nothing is sent to the lock.")
         }
         section("Advanced") {
             input "nightlyRead", "bool", title: "Read every slot from the lock nightly at 03:30 (uses lock battery)", defaultValue: false
@@ -1046,6 +1121,16 @@ Map editLink(String id) {
     return [id: id, n: "${now()}-${state.linkSeq}"]
 }
 
+/**
+ * The outcome of the last Save, drawn at the top and again just above the Save button, because
+ * the hub keeps the scroll position and a message only at the top goes unseen.
+ */
+String saveResultText(List errs, boolean saved, String savedNote) {
+    if (errs) return "<div style='background:#fde8e8;border-left:4px solid #b00;padding:6px 10px;color:#b00'><b>Not saved.</b><br>${errs.join('<br>')}</div>"
+    if (saved) return "<div style='background:#e3f5e3;border-left:4px solid #2e7d32;padding:6px 10px'><b>Saved.</b> ${savedNote}</div>"
+    return ""
+}
+
 def editPage(params = null) {
     String key = params?.id ? "${params.id}|${params.n}" : null
     if (key && key != state.editorKey) {
@@ -1057,8 +1142,8 @@ def editPage(params = null) {
     Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
     dynamicPage(name: "editPage", title: existing ? "Edit ${existing.name}" : "Add a code") {
         navRow("editPage")
-        if (state.editSaved) section { paragraph "<b>Saved.</b> The locks update within a minute." }
-        if (state.editErrors) section { paragraph "<span style='color:#b00'>${(state.editErrors as List).join('<br>')}</span>" }
+        String result = saveResultText(state.editErrors as List, state.editSaved == true, "The locks update within a minute.")
+        if (result) section { paragraph result }
         section("Code") {
             input "e_name", "text", title: "Name", required: false
             input "e_pin", "password", title: existing ? "PIN (leave blank to keep the current one)" : "PIN (4 to 8 digits)", required: false
@@ -1092,6 +1177,7 @@ def editPage(params = null) {
             }
         }
         section {
+            if (result) paragraph result
             input "btnSave", "button", title: "Save"
             if (existing) input "btnDelete", "button", title: "Delete this code"
         }
@@ -1251,6 +1337,7 @@ void flushPendingSave() {
     state.pendingSave = null
     if (kind == "code") saveFromEditor()
     else if (kind == "schedule") saveSchedule()
+    else if (kind == "import") importCodes()
 }
 
 def appButtonHandler(String btn) {
@@ -1265,5 +1352,6 @@ def appButtonHandler(String btn) {
     else if (btn == "btnSave") requestSave("code")
     else if (btn == "btnDelete") deleteFromEditor()
     else if (btn == "btnSchedSave") requestSave("schedule")
+    else if (btn == "btnImport") requestSave("import")
     else if (btn == "btnSchedDelete") deleteSchedule()
 }

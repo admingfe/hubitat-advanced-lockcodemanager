@@ -56,7 +56,7 @@ The app is declared `singleThreaded: true`, so the hub never runs two of its han
 
 ## Safety rules, and where they are enforced
 
-1. **Only the reserved slot range is touched** (`planActions`, default 100 to 149). The master code and the built-in Lock Code Manager's codes (slots 1 to 18 today) are outside it.
+1. **Only the reserved slot range, plus slots taken over by Import, is touched** (`planActions`, default 100 to 149). Import (`importPage`, `importCodes`) offers only readable codes below the range, adopts each in place (same slot and PIN, Always on, marked owned) and sends nothing to the lock, because the lock rejects a PIN that is already in another slot, so copying would fail and moving would leave a gap. Slots above the range are never offered.
 2. **Only slots the app itself set are deleted** (`ownedSlots`). A code someone else put inside the range is left alone.
 3. **An unreadable PIN on the lock counts as a match**, so a driver that masks PINs cannot cause endless re-sends.
 4. **PINs never appear in logs or notifications, and pages show them only on request.** The Active and Inactive pages each have a Show PINs button that reveals every PIN on that page (the app's codes, and on Active also the lock's other codes, for example the built-in Lock Code Manager's); a code's edit page has its own Show PIN. Either hides again when you leave the page. Tests drive a full failure cycle and the reveal buttons and search every log line for the PIN.

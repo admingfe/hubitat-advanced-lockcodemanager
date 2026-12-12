@@ -560,6 +560,81 @@ test("Active rows are green when the PIN works now, darker grey when not") { app
     assert app.rendered.any { it.contains("_action_href_edit_a|") && it.contains("#d9f2d9") }
 }
 
+def importSetup = { app ->
+    FakeLock lock = setup(app)
+    app.state.codes = [:]
+    lock.slots["11"] = [code: "1111", name: "Guest A"]
+    lock.slots["12"] = [code: "1212", name: "guest a"]     // same name, different case
+    lock.slots["13"] = [code: "****", name: "Masked"]      // driver hides it: cannot import
+    lock.slots["240"] = [code: "2400", name: "Owner"]      // above the range: never offered
+    app.persist()
+    return lock
+}
+
+test("Import lists the lock's codes below the reserved range, all ticked, nothing sent") { app ->
+    FakeLock lock = importSetup(app)
+    app.importPage([:])
+    assert app.rendered.contains("input:i_slots")
+    Map opts = app.importOptions()
+    assert opts.keySet() == ["1:3", "1:11", "1:12"] as Set            // master in 3 is offered too; you untick it
+    assert !opts.containsKey("1:240") && !opts.containsKey("1:13")
+    assert app.settings.i_slots as Set == opts.keySet()
+    assert lock.commands == []
+}
+
+test("Take over adopts codes in place: same slots, same PINs, no lock commands") { app ->
+    FakeLock lock = importSetup(app)
+    app.importPage([:])
+    app.settings.i_slots = ["1:11", "1:12"]
+    app.appButtonHandler("btnImport"); app.importPage([:]); app.persist()
+    Map a = app.state.codes.values().find { it.slot == 11 }
+    Map b = app.state.codes.values().find { it.slot == 12 }
+    assert a.name == "Guest A" && app.decrypt(a.pin) == "1111" && a.mode == "always" && a.enabled == true && a.lockIds == ["1"]
+    assert b.name == "guest a (slot 12)"
+    app.clock = MON(9, 0); app.reconcile(); app.persist()
+    assert lock.commands.findAll { it.op != "getCodes" } == []
+    assert app.state.log.any { it.msg.contains("Took over Guest A") }
+    assert !app.logs.any { it.contains("1111") } && !app.state.log.any { it.msg.contains("1111") }
+    // the other codes table no longer lists them
+    app.rendered.clear(); app.activePage([:])
+    assert !app.rendered.any { it.contains("<td>Guest A</td>") }
+    assert app.rendered.any { it.startsWith("href:<b>Guest A</b>") }
+}
+
+test("an imported code can be turned off, on, and deleted like any other") { app ->
+    FakeLock lock = importSetup(app)
+    app.importPage([:])
+    app.settings.i_slots = ["1:11"]
+    app.appButtonHandler("btnImport"); app.importPage([:]); app.persist()
+    String id = app.state.codes.values().find { it.slot == 11 }.id
+    app.appButtonHandler("btnOff_" + id); app.persist()
+    assert lock.slots["11"] == null
+    app.appButtonHandler("btnOn_" + id); app.persist()
+    assert lock.slots["11"].code == "1111"
+    app.editPage([id: id, n: "1"]); app.appButtonHandler("btnDelete"); app.persist()
+    assert lock.slots["11"] == null
+    assert lock.slots["12"].code == "1212" && lock.slots["3"].code == "7777"   // untouched
+    assert lock.slots["240"].code == "2400"
+}
+
+test("Save's result shows right above the Save button, not only at the top") { app ->
+    // 2026-12-11: errors were at the top of a long page, so after Save nothing seemed to happen.
+    setup(app)
+    app.editPage([id: "new", n: "1"])
+    app.settings.e_name = "Guest"
+    app.appButtonHandler("btnSave"); app.rendered.clear(); app.editPage([:])
+    int btn = app.rendered.indexOf("input:btnSave")
+    assert app.rendered[btn - 1].contains("Not saved") && app.rendered[btn - 1].contains("PIN is required")
+    app.settings.e_pin = "2468"
+    app.appButtonHandler("btnSave"); app.rendered.clear(); app.editPage([:])
+    btn = app.rendered.indexOf("input:btnSave")
+    assert app.rendered[btn - 1].contains("Saved")
+    app.scheduleEditPage([id: "new", n: "2"])
+    app.appButtonHandler("btnSchedSave"); app.rendered.clear(); app.scheduleEditPage([:])
+    btn = app.rendered.indexOf("input:btnSchedSave")
+    assert app.rendered[btn - 1].contains("Not saved")
+}
+
 test("every page renders") { app ->
     setup(app)
     app.clock = MON(9, 0)

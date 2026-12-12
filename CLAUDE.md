@@ -6,7 +6,7 @@ A Hubitat app (one Groovy file) that schedules lock codes by day and time. It be
 - **App:** `apps/AdvancedLockCodeManager.groovy`. **Tests:** `tests/run-tests.groovy`, run with `scripts/test.ps1`.
 - **Hub:** C-7 at http://192.168.7.147 on the home network. App code id 388. Lock is device 2, "Front Door Lock".
 - **Never** log, print or display a PIN, including in your own tool output. When reading the lock's `lockCodes` from the hub, mask the `code` values before printing.
-- **Never** change slots 1 to 99 on the lock. They hold codes set by the built-in Lock Code Manager, including the master code.
+- **Never** change slots 1 to 99 on the lock, except a slot the owner took over with the Import page (it is then owned and managed like any app code). They hold codes set by the built-in Lock Code Manager. Slots above the reserved range (the owner keeps his own code there) are never offered for import or touched.
 - GitHub account for this repo: `admingfe`. `scripts/bootstrap.ps1` sets a repo-local git credential helper that hands git `gh auth token -u admingfe`, so this repo pushes as admingfe while `jonathan-c213` stays the active gh account everywhere else. Never `gh auth switch`.
 
 ## Shipping
