@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.2.1"
+@Field static final String APP_VERSION = "0.2.2"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -232,7 +232,9 @@ def initialize() {
     }
     subscribe(location, "systemStart", "systemStartHandler")
     runEvery15Minutes("reconcile")
-    schedule("0 30 3 ? * *", "refreshLockCodes")
+    // A full read asks the lock for every slot (250 on this lock): minutes of radio traffic and
+    // battery, and an hour if the lock is not answering. Off unless chosen in Settings.
+    if (settings.nightlyRead) schedule("0 30 3 ? * *", "refreshLockCodes")
     sync("initialize")
 }
 
@@ -618,6 +620,7 @@ def settingsPage(params = null) {
             input "notifyDevices", "capability.notification", title: "Notify when a lock fails to take a change", multiple: true, required: false
         }
         section("Advanced") {
+            input "nightlyRead", "bool", title: "Read every slot from the lock nightly at 03:30 (uses lock battery)", defaultValue: false
             input "logEnable", "bool", title: "Debug logging (never includes PINs)", defaultValue: false
             paragraph "Version ${APP_VERSION}"
         }

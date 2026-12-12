@@ -505,6 +505,14 @@ test("Active page says whether each code is really on the lock") { app ->
     assert app.rendered.any { it.contains("Old guest") && it.contains("active") }
 }
 
+test("the nightly full read of the lock is off unless chosen") { app ->
+    setup(app)
+    assert !app.scheduled.any { it.handler == "refreshLockCodes" }
+    app.settings.nightlyRead = true
+    app.updated()
+    assert app.scheduled.any { it.handler == "refreshLockCodes" }
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".
