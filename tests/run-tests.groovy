@@ -45,7 +45,8 @@ abstract class HubitatAppBase extends Script {
         else super.setProperty(name, v)
     }
     String encrypt(String s) { s == null ? null : "ENC:" + s.reverse() }
-    String decrypt(String s) { s?.startsWith("ENC:") ? s.substring(4).reverse() : s }
+    int decryptCalls = 0
+    String decrypt(String s) { decryptCalls++; s?.startsWith("ENC:") ? s.substring(4).reverse() : s }
 
     def definition(Map m) {}
     def preferences(Closure c) {}
@@ -633,6 +634,54 @@ test("Save's result shows right above the Save button, not only at the top") { a
     app.appButtonHandler("btnSchedSave"); app.rendered.clear(); app.scheduleEditPage([:])
     btn = app.rendered.indexOf("input:btnSchedSave")
     assert app.rendered[btn - 1].contains("Not saved")
+}
+
+test("a sync does not decrypt every PIN again (decrypt takes about 0.5 s each on the hub)") { app ->
+    // 2026-12-11: with 20 codes every Turn off took about 11 s, all of it in decrypt().
+    setup(app)
+    app.clock = MON(9, 0)
+    app.reconcile(); app.persist()
+    int before = app.decryptCalls
+    3.times { app.reconcile(); app.persist() }
+    app.rendered.clear(); app.appButtonHandler("btnShowPins_activePage"); app.activePage([:])
+    app.validateCode(app.state.codes.a, "9999", app.state.codes, [:], [:])
+    assert app.decryptCalls == before
+}
+
+test("Active shows a bell on codes set to Notify on use") { app ->
+    setup(app)
+    app.state.codes.b = [id: "b", name: "Bob", slot: 101, lockIds: ["1"], mode: "always", notifyOnUse: true, pin: app.encrypt("8642")]
+    app.persist()
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.find { it.startsWith("href:<b>Bob</b>") }.contains("&#128276;")
+    assert !app.rendered.find { it.startsWith("href:<b>Cleaner</b>") }.contains("&#128276;")
+}
+
+test("Settings can turn on Notify on use for every code at once") { app ->
+    setup(app)
+    app.state.codes.b = [id: "b", name: "Bob", slot: 101, lockIds: ["1"], mode: "always", enabled: false, pin: app.encrypt("8642")]
+    app.persist()
+    app.settingsPage([:])
+    assert app.rendered.contains("input:btnNotifyAll")
+    app.appButtonHandler("btnNotifyAll"); app.persist()
+    assert app.state.codes.values().every { it.notifyOnUse == true }
+    assert app.state.log.any { it.msg.contains("Notify on use turned on for 2 codes") }
+}
+
+test("Delete takes you back to the Active list, which keeps working until you open an editor") { app ->
+    setup(app)
+    app.state.codes.b = [id: "b", name: "Bob", slot: 101, lockIds: ["1"], mode: "always", pin: app.encrypt("8642")]
+    app.persist()
+    app.editPage([id: "b", n: "1"])
+    app.appButtonHandler("btnDelete"); app.persist()
+    app.rendered.clear(); app.editPage([id: "b", n: "1"])        // the hub's redraw after the button
+    assert app.rendered.contains("page:activePage")
+    assert app.rendered.any { it.contains("Deleted Bob") }
+    assert app.rendered.any { it.startsWith("href:<b>Cleaner</b>") }
+    app.appButtonHandler("btnOff_a"); app.rendered.clear(); app.editPage([id: "b", n: "1"])
+    assert app.rendered.contains("page:activePage")              // still the list after Turn off
+    app.rendered.clear(); app.editPage([id: "new", n: "2"])     // Add code opens the editor again
+    assert app.rendered.contains("page:editPage")
 }
 
 test("every page renders") { app ->
