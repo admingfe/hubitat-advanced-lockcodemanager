@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.4.2"
+@Field static final String APP_VERSION = "0.5.1"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -46,6 +46,8 @@ preferences {
     page(name: "activePage")
     page(name: "inactivePage")
     page(name: "editPage")
+    page(name: "schedulesPage")
+    page(name: "scheduleEditPage")
     page(name: "logPage")
     page(name: "settingsPage")
 }
@@ -80,7 +82,16 @@ boolean isCodeActive(Map code, long ms, ZoneId zone) {
     int minute = t.getHour() * 60 + t.getMinute()
     int dow = t.getDayOfWeek().getValue()
     int prev = dow == 1 ? 7 : dow - 1
-    return (code.windows ?: []).any { Map w -> windowOpen(w, dow, prev, minute) }
+    return codeWindows(code).any { Map w -> windowOpen(w, dow, prev, minute) }
+}
+
+/**
+ * A scheduled code uses its shared schedule's windows (scheduleId) or its own custom ones.
+ * A missing schedule gives no windows, so the code is never active: it fails closed.
+ */
+List codeWindows(Map code) {
+    if (code?.scheduleId) return (((state.schedules ?: [:])[code.scheduleId as String] as Map)?.windows ?: []) as List
+    return (code?.windows ?: []) as List
 }
 
 /** Every instant after ms at which this code could open or close, within the horizon. */
@@ -93,7 +104,7 @@ List boundaries(Map code, long ms, ZoneId zone) {
         LocalDate d = today.plusDays(i)
         out << d.atStartOfDay(zone).toInstant().toEpochMilli()
         if (code.mode == "scheduled") {
-            (code.windows ?: []).each { Map w ->
+            codeWindows(code).each { Map w ->
                 [w.start, w.end].each { hm ->
                     if (hm) out << d.atTime(LocalTime.parse(hm as String)).atZone(zone).toInstant().toEpochMilli()
                 }
@@ -204,8 +215,10 @@ List validateCode(Map code, String pinPlain, Map codes, Map lockCodeLength, Map 
             if (sharesLock && decrypt(other.pin as String) == pin) errs << "Another code (${other.name}) already uses this PIN on the same lock."
         }
     }
-    if (code.mode == "scheduled" && !(code.windows ?: []).any { it.days && it.start && it.end }) {
-        errs << "A scheduled code needs at least one window with days and times."
+    if (code.mode == "scheduled" && code.scheduleId && !(state.schedules ?: [:])[code.scheduleId as String]) {
+        errs << "That schedule no longer exists. Pick another."
+    } else if (code.mode == "scheduled" && !code.scheduleId && !(code.windows ?: []).any { it.days && it.start && it.end }) {
+        errs << "Custom hours need at least one window with days and times."
     }
     if (code.startDate && code.endDate && LocalDate.parse(code.endDate as String).isBefore(LocalDate.parse(code.startDate as String))) {
         errs << "End date is before start date."
@@ -234,6 +247,10 @@ def initialize() {
     if (state.log == null) state.log = []
     if (state.owned == null) state.owned = [:]
     if (state.failed == null) state.failed = [:]
+    if (state.schedules == null) {
+        // Most codes are Always on or daytime (friends, contractors, cleaners).
+        state.schedules = ["s1": [id: "s1", name: "Daytime", windows: [[days: ["1", "2", "3", "4", "5", "6", "7"], start: "08:00", end: "19:00"]]]]
+    }
     if (settings.locks) {
         subscribe(settings.locks, "codeChanged", "codeChangedHandler")
         subscribe(settings.locks, "lockCodes", "lockCodesHandler")
@@ -591,7 +608,7 @@ String fmt(Long ms) {
 
 def navRow(String current) {
     section {
-        [["activePage", "Active"], ["inactivePage", "Inactive"], ["editPage", "Add code"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
+        [["activePage", "Active"], ["inactivePage", "Inactive"], ["editPage", "Add code"], ["schedulesPage", "Schedules"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
             href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 2, params: (p[0] == "editPage" ? editLink("new") : [:]))
         }
     }
@@ -622,9 +639,31 @@ String lockNames(Map c) {
 
 String scheduleText(Map c) {
     if (c.mode != "scheduled") return MODES[c.mode] ?: c.mode
-    (c.windows ?: []).collect { w ->
-        "${(w.days ?: []).sort().collect { DAY_NAMES[it as String] }.join(' ')} ${w.start}-${w.end}"
-    }.join("; ")
+    if (c.scheduleId) {
+        Map sch = (state.schedules ?: [:])[c.scheduleId as String] as Map
+        return sch ? sch.name as String : "missing schedule"
+    }
+    return windowsText(c.windows as List)
+}
+
+String windowsText(List ws) {
+    (ws ?: []).collect { w -> "${daysText(w.days as List)} ${hm12(w.start as String)}-${hm12(w.end as String)}" }.join("; ")
+}
+
+/** ["1".."7"] -> "Mon-Sun", "Mon-Fri", or "Mon Wed Fri". */
+String daysText(List days) {
+    List d = (days ?: []).collect { it as int }.sort()
+    if (d.size() > 2 && d == ((d[0] as int)..(d[-1] as int)).toList()) return "${DAY_NAMES[d[0] as String]}-${DAY_NAMES[d[-1] as String]}"
+    return d.collect { DAY_NAMES[it as String] }.join(" ")
+}
+
+String hm12(String hm) {
+    if (!hm) return "?"
+    return LocalTime.parse(hm).format(DateTimeFormatter.ofPattern("h:mm a"))
+}
+
+List byName(Collection codes) {
+    return (codes as List).sort { x, y -> (x.name as String ?: "").toLowerCase() <=> (y.name as String ?: "").toLowerCase() }
 }
 
 def activePage(params = null) {
@@ -635,14 +674,14 @@ def activePage(params = null) {
         showPinsButton("activePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
-        List active = (state.codes ?: [:]).values().findAll { isCodeActive(it, t, zone) }.sort { it.slot as int }
+        List active = byName((state.codes ?: [:]).values().findAll { isCodeActive(it, t, zone) })
         section {
             if (!active) paragraph "No codes are active right now."
             active.each { Map c ->
                 Long nc = nextChange(c, t, zone)
                 String until = nc ? "until ${fmt(nc)}" : "no end"
                 href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockStatusText(c)} - ${until} - PIN ${pinText(c, reveal)}")
+                     description: "${lockStatusText(c)} - ${scheduleText(c)} - ${until} - PIN ${pinText(c, reveal)}")
             }
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
@@ -716,7 +755,7 @@ def inactivePage(params = null) {
         showPinsButton("inactivePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
-        List inactive = (state.codes ?: [:]).values().findAll { !isCodeActive(it, t, zone) }.sort { it.name }
+        List inactive = byName((state.codes ?: [:]).values().findAll { !isCodeActive(it, t, zone) })
         section {
             if (!inactive) paragraph "Every code is active right now."
             inactive.each { Map c ->
@@ -731,6 +770,126 @@ def inactivePage(params = null) {
             }
         }
     }
+}
+
+def schedulesPage(params = null) {
+    pinsShownOn("")
+    dynamicPage(name: "schedulesPage", title: "Schedules") {
+        navRow("schedulesPage")
+        section {
+            paragraph "Codes on a schedule follow it: change its hours here and every code on it moves."
+            List all = (state.schedules ?: [:]).values().sort { (it.name as String).toLowerCase() }
+            if (!all) paragraph "No schedules yet."
+            all.each { Map sch ->
+                int n = (state.codes ?: [:]).values().count { it.scheduleId == sch.id } as int
+                href(name: "sched_${sch.id}", page: "scheduleEditPage", params: editLink(sch.id as String),
+                     title: sch.name as String, description: "${windowsText(sch.windows as List)} - ${n} code${n == 1 ? '' : 's'}")
+            }
+            href(name: "nav_newSchedule", page: "scheduleEditPage", params: editLink("new"), title: "Add a schedule")
+        }
+    }
+}
+
+List schedKeys() {
+    List k = ["s_name", "s_winCount"]
+    (0..<MAX_WINDOWS).each { i -> k += ["s_w${i}_days", "s_w${i}_start", "s_w${i}_end"] }
+    return k
+}
+
+def loadIntoSchedEditor(String id) {
+    if (state.pendingSave == "schedule") state.pendingSave = null
+    schedKeys().each { app.removeSetting(it) }
+    state.schedEditingId = id
+    state.schedEditErrors = []
+    state.schedEditSaved = false
+    Map sch = id == "new" ? null : (state.schedules ?: [:])[id] as Map
+    if (!sch) {
+        state.schedEditingId = "new"
+        app.updateSetting("s_winCount", [type: "number", value: 1])
+        return
+    }
+    app.updateSetting("s_name", [type: "text", value: sch.name])
+    List ws = (sch.windows ?: []) as List
+    app.updateSetting("s_winCount", [type: "number", value: Math.max(1, ws.size())])
+    ws.eachWithIndex { Map w, int i ->
+        app.updateSetting("s_w${i}_days", [type: "enum", value: w.days])
+        app.updateSetting("s_w${i}_start", [type: "time", value: timeSetting(w.start as String)])
+        app.updateSetting("s_w${i}_end", [type: "time", value: timeSetting(w.end as String)])
+    }
+}
+
+def scheduleEditPage(params = null) {
+    String key = params?.id ? "${params.id}|${params.n}" : null
+    if (key && key != state.schedEditorKey) {
+        loadIntoSchedEditor(params.id as String)
+        state.schedEditorKey = key
+    }
+    if (state.pendingSave == "schedule") flushPendingSave()
+    String id = state.schedEditingId ?: "new"
+    Map existing = id == "new" ? null : (state.schedules ?: [:])[id] as Map
+    dynamicPage(name: "scheduleEditPage", title: existing ? "Edit schedule ${existing.name}" : "Add a schedule") {
+        navRow("schedulesPage")
+        if (state.schedEditSaved) section { paragraph "<b>Saved.</b> Codes on this schedule update within a minute." }
+        if (state.schedEditErrors) section { paragraph "<span style='color:#b00'>${(state.schedEditErrors as List).join('<br>')}</span>" }
+        section { input "s_name", "text", title: "Name", required: false }
+        int n = Math.min(MAX_WINDOWS, Math.max(1, (settings.s_winCount ?: 1) as int))
+        (0..<n).each { i ->
+            section("Window ${i + 1}") {
+                input "s_w${i}_days", "enum", title: "Days", options: DAY_NAMES, multiple: true, required: false
+                input "s_w${i}_start", "time", title: "From", required: false, width: 6
+                input "s_w${i}_end", "time", title: "To (earlier than From means it ends the next day)", required: false, width: 6
+            }
+        }
+        section {
+            input "s_winCount", "number", title: "Number of windows", range: "1..${MAX_WINDOWS}", submitOnChange: true, required: false
+            input "btnSchedSave", "button", title: "Save schedule"
+            if (existing) input "btnSchedDelete", "button", title: "Delete this schedule"
+        }
+    }
+}
+
+def saveSchedule() {
+    String id = state.schedEditingId ?: "new"
+    Map all = state.schedules ?: [:]
+    String name = (settings.s_name ?: "").trim()
+    List ws = windowsFromInputs("s_", (settings.s_winCount ?: 1) as int)
+    List errs = []
+    if (!name) errs << "Name is required."
+    else if (all.values().any { it.id != id && (it.name as String).equalsIgnoreCase(name) }) errs << "Another schedule already has this name."
+    if (!ws.any { it.days && it.start && it.end }) errs << "Add at least one window with days and times."
+    if (errs) {
+        state.schedEditErrors = errs
+        state.schedEditSaved = false
+        return
+    }
+    if (id == "new") {
+        state.schedSeq = ((state.schedSeq ?: 1) as long) + 1
+        id = "s" + state.schedSeq
+        while (all[id]) { state.schedSeq = (state.schedSeq as long) + 1; id = "s" + state.schedSeq }
+    }
+    all[id] = [id: id, name: name, windows: ws]
+    state.schedules = all
+    state.schedEditingId = id
+    state.schedEditErrors = []
+    state.schedEditSaved = true
+    addLog("app", "Saved schedule ${name} (${windowsText(ws)})")
+    sync("schedule saved")
+}
+
+def deleteSchedule() {
+    String id = state.schedEditingId
+    Map all = state.schedules ?: [:]
+    Map sch = all[id] as Map
+    if (!sch) return
+    List users = (state.codes ?: [:]).values().findAll { it.scheduleId == id }.collect { it.name }
+    if (users) {
+        state.schedEditErrors = ["Still used by ${users.sort().join(', ')}. Move those codes to another schedule first."]
+        return
+    }
+    all.remove(id)
+    state.schedules = all
+    addLog("app", "Deleted schedule ${sch.name}")
+    loadIntoSchedEditor("new")
 }
 
 def logPage(params = null) {
@@ -792,6 +951,7 @@ String timeSetting(String hm) {
 }
 
 def loadIntoEditor(String id) {
+    if (state.pendingSave == "code") state.pendingSave = null
     clearEditSettings()
     state.editingId = id
     pinsShownOn("")
@@ -810,7 +970,7 @@ def loadIntoEditor(String id) {
     }
     app.updateSetting("e_name", [type: "text", value: c.name])
     app.updateSetting("e_locks", [type: "enum", value: c.lockIds])
-    app.updateSetting("e_mode", [type: "enum", value: c.mode])
+    app.updateSetting("e_mode", [type: "enum", value: whenValue(c)])
     app.updateSetting("e_notifyOnUse", [type: "bool", value: c.notifyOnUse == true])
     if (c.startDate) app.updateSetting("e_startDate", [type: "date", value: c.startDate])
     if (c.endDate) app.updateSetting("e_endDate", [type: "date", value: c.endDate])
@@ -839,6 +999,7 @@ def editPage(params = null) {
         loadIntoEditor(params.id as String)
         state.editorKey = key
     }
+    if (state.pendingSave == "code") flushPendingSave()
     String id = state.editingId ?: "new"
     Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
     dynamicPage(name: "editPage", title: existing ? "Edit ${existing.name}" : "Add a code") {
@@ -858,12 +1019,12 @@ def editPage(params = null) {
             }
         }
         section("When") {
-            input "e_mode", "enum", title: "Mode", options: MODES, required: false, submitOnChange: true
+            input "e_mode", "enum", title: "When", options: whenOptions(), required: false, submitOnChange: true
             input "e_notifyOnUse", "bool", title: "Notify me when this code is used (at most once every ${USE_NOTIFY_GAP_MIN} minutes)", defaultValue: false
             input "e_startDate", "date", title: "Start date (optional)", required: false
             input "e_endDate", "date", title: "End date (optional)", required: false
         }
-        if (settings.e_mode == "scheduled") {
+        if (settings.e_mode == "custom" || settings.e_mode == "scheduled") {
             int n = Math.min(MAX_WINDOWS, Math.max(1, (settings.e_winCount ?: 1) as int))
             (0..<n).each { i ->
                 section("Window ${i + 1}") {
@@ -883,6 +1044,41 @@ def editPage(params = null) {
     }
 }
 
+/** The When dropdown: Always on, each shared schedule, Custom hours, Disabled. */
+Map whenOptions() {
+    Map o = ["always": "Always on"]
+    (state.schedules ?: [:]).values().sort { (it.name as String).toLowerCase() }.each { sch ->
+        o["s:" + sch.id] = "${sch.name} (${windowsText(sch.windows as List)})"
+    }
+    o["custom"] = "Custom hours for this code"
+    o["disabled"] = "Disabled"
+    return o
+}
+
+String whenValue(Map c) {
+    if (c.mode == "scheduled") return c.scheduleId ? "s:" + c.scheduleId : "custom"
+    return c.mode as String
+}
+
+String modeFromWhen(String w) {
+    if (!w) return "always"
+    if (w == "custom" || w == "scheduled" || w.startsWith("s:")) return "scheduled"
+    return w
+}
+
+/** Reads up to n windows from inputs named <prefix>w<i>_days / _start / _end. */
+List windowsFromInputs(String prefix, int count) {
+    List out = []
+    int n = Math.min(MAX_WINDOWS, Math.max(1, count))
+    (0..<n).each { i ->
+        List days = ((settings["${prefix}w${i}_days"] ?: []) as List).collect { it as String }
+        String s = toHHmm(settings["${prefix}w${i}_start"])
+        String e = toHHmm(settings["${prefix}w${i}_end"])
+        if (days || s || e) out << [days: days, start: s, end: e]
+    }
+    return out
+}
+
 /** Builds a code map from the editor inputs. Returns [code, pinPlain]. */
 List codeFromEditor() {
     String id = state.editingId ?: "new"
@@ -893,21 +1089,14 @@ List codeFromEditor() {
         pin      : existing?.pin,
         slot     : existing?.slot,
         lockIds  : ((settings.e_locks ?: []) as List).collect { it as String },
-        mode     : settings.e_mode ?: "always",
+        mode     : modeFromWhen(settings.e_mode as String),
+        scheduleId: (settings.e_mode as String)?.startsWith("s:") ? (settings.e_mode as String).substring(2) : null,
         notifyOnUse: settings.e_notifyOnUse == true,
         startDate: settings.e_startDate ?: null,
         endDate  : settings.e_endDate ?: null,
         windows  : []
     ]
-    if (c.mode == "scheduled") {
-        int n = Math.min(MAX_WINDOWS, Math.max(1, (settings.e_winCount ?: 1) as int))
-        (0..<n).each { i ->
-            List days = ((settings["e_w${i}_days"] ?: []) as List).collect { it as String }
-            String s = toHHmm(settings["e_w${i}_start"])
-            String e = toHHmm(settings["e_w${i}_end"])
-            if (days || s || e) c.windows << [days: days, start: s, end: e]
-        }
-    }
+    if (c.mode == "scheduled" && !c.scheduleId) c.windows = windowsFromInputs("e_", (settings.e_winCount ?: 1) as int)
     String pinPlain = settings.e_pin ? (settings.e_pin as String).trim() : null
     return [c, pinPlain]
 }
@@ -969,6 +1158,25 @@ def deleteFromEditor() {
     sync("code deleted")
 }
 
+/**
+ * Save buttons only mark a save as pending. Clicking Save while still in a text box makes the
+ * hub UI send the click (/installedapp/btn) before the typed values (/installedapp/update/json),
+ * so the handler would see empty fields. The save runs on the redraw that follows the values,
+ * or from a short timer if no redraw comes.
+ */
+void requestSave(String kind) {
+    state.pendingSave = kind
+    runIn(3, "flushPendingSave")
+}
+
+void flushPendingSave() {
+    String kind = state.pendingSave
+    if (!kind) return
+    state.pendingSave = null
+    if (kind == "code") saveFromEditor()
+    else if (kind == "schedule") saveSchedule()
+}
+
 def appButtonHandler(String btn) {
     if (btn == "btnShowPin") state.revealPinId = state.revealPinId == state.editingId ? null : state.editingId
     else if (btn == "btnRetry") { state.failed = [:]; runHealthCheck(true); sync("retry now") }
@@ -976,6 +1184,8 @@ def appButtonHandler(String btn) {
         String page = btn.substring("btnShowPins_".length())
         state.revealPage = state.revealPage == page ? null : page
     }
-    else if (btn == "btnSave") saveFromEditor()
+    else if (btn == "btnSave") requestSave("code")
     else if (btn == "btnDelete") deleteFromEditor()
+    else if (btn == "btnSchedSave") requestSave("schedule")
+    else if (btn == "btnSchedDelete") deleteSchedule()
 }

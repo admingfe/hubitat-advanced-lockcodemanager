@@ -363,7 +363,7 @@ test("add a code through the editor: slot assigned, PIN encrypted, page shows no
     app.settings.e_w0_days = ["1"]
     app.settings.e_w0_start = "2027-01-04T08:30:00.000-0800"
     app.settings.e_w0_end = "2027-01-04T09:30:00.000-0800"
-    app.appButtonHandler("btnSave"); app.persist()
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
     assert app.state.editErrors == []
     Map saved = app.state.codes.values().first()
     assert saved.slot == 100
@@ -384,7 +384,7 @@ test("editing loads the stored code and a blank PIN keeps the old one") { app ->
     assert app.settings.e_name == "Cleaner"
     assert app.settings.e_w0_start.toString().contains("T08:00")
     app.settings.e_name = "Cleaner 2"
-    app.appButtonHandler("btnSave"); app.persist()
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
     assert app.state.codes.a.name == "Cleaner 2"
     assert app.decrypt(app.state.codes.a.pin) == "4321"
 }
@@ -393,9 +393,54 @@ test("editor shows errors instead of saving a bad code") { app ->
     setup(app)
     app.editPage([id: "new"])
     app.settings.e_name = ""
-    app.appButtonHandler("btnSave")
+    app.appButtonHandler("btnSave"); app.editPage([:])
     assert app.state.editErrors.any { it.contains("Name") }
     assert app.state.codes.size() == 1
+}
+
+test("Save works when Hubitat sends the typed values after the button click") { app ->
+    // Bug 2026-12-11: clicking Save while still in the Name or PIN box makes the hub UI POST
+    // /installedapp/btn before /installedapp/update/json, so the handler saw empty fields.
+    setup(app)
+    app.state.codes = [:]
+    app.editPage([id: "new", n: "1"])
+    app.appButtonHandler("btnSave")        // the click arrives first, fields still empty
+    assert app.state.codes.size() == 0
+    assert !app.state.editErrors
+    app.settings.e_name = "Guest"           // then the typed values
+    app.settings.e_pin = "2468"
+    app.rendered.clear()
+    app.editPage([id: "new", n: "1"])      // then the hub redraws the page
+    app.persist()
+    assert app.state.editErrors == []
+    assert app.state.codes.values()*.name == ["Guest"]
+    assert app.rendered.any { it.contains("Saved") }
+}
+
+test("a pending Save still runs if the hub never redraws the page") { app ->
+    setup(app)
+    app.state.codes = [:]
+    app.editPage([id: "new", n: "1"])
+    app.settings.e_name = "Guest"
+    app.settings.e_pin = "2468"
+    app.appButtonHandler("btnSave")
+    app.flushPendingSave(); app.persist()
+    assert app.state.codes.values()*.name == ["Guest"]
+    app.flushPendingSave()                  // a second run does nothing
+    assert app.state.codes.size() == 1
+}
+
+test("schedule Save also waits for the typed values") { app ->
+    setup(app)
+    app.scheduleEditPage([id: "new", n: "1"])
+    app.appButtonHandler("btnSchedSave")
+    app.settings.s_name = "Weekdays"
+    app.settings.s_winCount = 1
+    app.settings.s_w0_days = ["1", "2", "3", "4", "5"]
+    app.settings.s_w0_start = "2027-01-04T09:00:00.000-0800"
+    app.settings.s_w0_end = "2027-01-04T17:00:00.000-0800"
+    app.scheduleEditPage([id: "new", n: "1"]); app.persist()
+    assert app.state.schedules.values()*.name.contains("Weekdays")
 }
 
 test("every page renders") { app ->
@@ -416,13 +461,13 @@ test("the editor survives Hubitat re-sending the page params after Save") { app 
     app.settings.e_pin = "12"            // too short
     app.settings.e_locks = ["1"]
     app.settings.e_mode = "always"
-    app.appButtonHandler("btnSave")
+    app.appButtonHandler("btnSave"); app.editPage([:])
     app.rendered.clear()
     app.editPage([id: "new"])            // the hub's re-render
     assert app.settings.e_name == "Guest"
     assert app.rendered.any { it.contains("4 to 8 digits") }
     app.settings.e_pin = "2468"
-    app.appButtonHandler("btnSave"); app.persist()
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
     app.rendered.clear()
     app.editPage([id: "new"])
     assert app.state.codes.size() == 1
@@ -608,7 +653,7 @@ test("notify on use round-trips through the editor") { app ->
     app.editPage([id: "a"])
     assert !app.settings.e_notifyOnUse
     app.settings.e_notifyOnUse = true
-    app.appButtonHandler("btnSave"); app.persist()
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
     assert app.state.codes.a.notifyOnUse == true
     app.inactivePage([:]); assert app.hrefParams["edit_a"]; app.editPage(app.hrefParams["edit_a"])
     assert app.settings.e_notifyOnUse == true
@@ -685,7 +730,7 @@ test("editing a code's name and PIN saves even if the hub draws another page in 
     app.settings.e_name = "Cleaner Ann"               // ...the owner edits...
     app.settings.e_pin = "9753"
     app.editPage(p)                                   // ...and the hub redraws the editor
-    app.appButtonHandler("btnSave"); app.persist()
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
     assert app.state.codes.a.name == "Cleaner Ann"
     assert app.decrypt(app.state.codes.a.pin) == "9753"
     assert lock.slots["100"].code == "9753"           // and the new PIN reaches the lock
@@ -702,12 +747,115 @@ test("a new code starts as Always on") { app ->
     assert app.settings.e_mode == "always"
 }
 
+// ------------------------------------------------------------------------------------
+// Shared schedules
+// ------------------------------------------------------------------------------------
+
+def daytimeId = { app -> app.state.schedules.values().find { it.name == "Daytime" }.id }
+
+test("a Daytime schedule (Mon-Sun 8:00 AM-7:00 PM) is created once and not recreated after deletion") { app ->
+    setup(app)
+    Map d = app.state.schedules.values().find { it.name == "Daytime" }
+    assert d.windows == [[days: ["1", "2", "3", "4", "5", "6", "7"], start: "08:00", end: "19:00"]]
+    app.state.schedules = [:]
+    app.updated(); app.persist()
+    assert app.state.schedules == [:]
+}
+
+test("a code on a shared schedule follows it, and editing the schedule moves every code on it") { app ->
+    FakeLock lock = setup(app)
+    String sid = daytimeId(app)
+    app.state.codes.a.windows = []
+    app.state.codes.a.scheduleId = sid
+    app.persist()
+    assert app.isCodeActive(app.state.codes.a, at(2027, 1, 9, 8, 0), LA)        // Saturday too
+    assert !app.isCodeActive(app.state.codes.a, MON(19, 0), LA)
+    app.clock = MON(19, 30); app.tick(); app.persist()
+    assert !lock.slots.containsKey("100")
+    // Owner changes Daytime to end at 8 PM in the schedule editor.
+    app.schedulesPage([:])
+    app.scheduleEditPage(app.hrefParams["sched_" + sid])
+    app.settings.s_w0_end = "2027-01-04T20:00:00.000-0800"
+    app.appButtonHandler("btnSchedSave"); app.scheduleEditPage([:]); app.persist()
+    assert app.state.schedules[sid].windows[0].end == "20:00"
+    assert lock.slots["100"]?.code == "4321"                                    // back on at 19:30
+}
+
+test("the When choice picks Always on, a schedule, custom hours or Disabled, and reloads") { app ->
+    setup(app)
+    String sid = daytimeId(app)
+    app.editPage([id: "new"])
+    assert app.settings.e_mode == "always"
+    app.settings.e_name = "Painter"
+    app.settings.e_pin = "2468"
+    app.settings.e_mode = "s:" + sid
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
+    Map c = app.state.codes.values().find { it.name == "Painter" }
+    assert c.mode == "scheduled" && c.scheduleId == sid && c.windows == []
+    app.inactivePage([:]); app.activePage([:])
+    app.editPage(app.hrefParams["edit_" + c.id] ?: [id: c.id, n: "x"])
+    assert app.settings.e_mode == "s:" + sid
+    app.rendered.clear(); app.inactivePage([:]); app.activePage([:])
+    assert app.rendered.any { it.contains("Painter") && it.contains("Daytime") } || app.isCodeActive(c, app.clock, LA)
+}
+
+test("a schedule in use cannot be deleted; an unused one can") { app ->
+    setup(app)
+    String sid = daytimeId(app)
+    app.state.codes.a.scheduleId = sid
+    app.persist()
+    app.schedulesPage([:])
+    app.scheduleEditPage(app.hrefParams["sched_" + sid])
+    app.appButtonHandler("btnSchedDelete"); app.persist()
+    assert app.state.schedules[sid]
+    assert app.state.schedEditErrors.any { it.contains("Cleaner") }
+    app.state.codes.a.scheduleId = null
+    app.persist()
+    app.appButtonHandler("btnSchedDelete"); app.persist()
+    assert !app.state.schedules[sid]
+}
+
+test("add a schedule: name and at least one window required, names unique") { app ->
+    setup(app)
+    app.schedulesPage([:])
+    app.scheduleEditPage(app.hrefParams["nav_newSchedule"])
+    app.settings.s_name = "daytime"
+    app.appButtonHandler("btnSchedSave"); app.scheduleEditPage([:]); app.persist()
+    assert app.state.schedEditErrors.any { it.contains("name") }
+    assert app.state.schedEditErrors.any { it.contains("window") }
+    app.settings.s_name = "Weekends"
+    app.settings.s_w0_days = ["6", "7"]
+    app.settings.s_w0_start = "10:00"
+    app.settings.s_w0_end = "16:00"
+    app.appButtonHandler("btnSchedSave"); app.scheduleEditPage([:]); app.persist()
+    assert app.state.schedules.values().any { it.name == "Weekends" && it.windows == [[days: ["6", "7"], start: "10:00", end: "16:00"]] }
+}
+
+test("a code whose schedule is missing is never active (fails closed)") { app ->
+    setup(app)
+    Map c = [mode: "scheduled", scheduleId: "gone", windows: []]
+    assert !app.isCodeActive(c, MON(12, 0), LA)
+}
+
+test("Active and Inactive lists are alphabetical, ignoring capitals") { app ->
+    setup(app)
+    app.state.codes = [:]
+    ["zed", "Bob", "amy"].eachWithIndex { n, i -> app.state.codes["k" + i] = [id: "k" + i, name: n, slot: 100 + i, lockIds: ["1"], mode: "always", pin: app.encrypt("50" + i + "1")] }
+    ["Yan", "carl", "Ann"].eachWithIndex { n, i -> app.state.codes["d" + i] = [id: "d" + i, name: n, slot: 110 + i, lockIds: ["1"], mode: "disabled", pin: app.encrypt("60" + i + "1")] }
+    app.persist()
+    def order = { List names -> app.rendered.findAll { it.startsWith("href:") }.collect { r -> names.find { r.startsWith("href:" + it + " ") } }.findAll { it } }
+    app.rendered.clear(); app.activePage([:])
+    assert order(["zed", "Bob", "amy"]) == ["amy", "Bob", "zed"]
+    app.rendered.clear(); app.inactivePage([:])
+    assert order(["Yan", "carl", "Ann"]) == ["Ann", "carl", "Yan"]
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".
     setup(app)
     app.clock = MON(9, 0)
-    ["activePage", "inactivePage", "logPage", "settingsPage", "editPage"].each { app."$it"([:]) }
+    ["activePage", "inactivePage", "logPage", "settingsPage", "editPage", "schedulesPage", "scheduleEditPage"].each { app."$it"([:]) }
 }
 
 // ------------------------------------------------------------------------------------

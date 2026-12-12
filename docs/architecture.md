@@ -27,7 +27,9 @@ The app is a single Groovy file, `apps/AdvancedLockCodeManager.groovy`, installe
 | Notify on use | `codeUsedHandler` | The lock's `lastCodeName` event names the code that opened it. Every use of one of the app's codes goes in the Log; codes with Notify on use (off by default) also send a notice, at most once per code every 10 minutes. Code names must be unique so the notice names the right person. |
 | Daily lock check | `dailyHealthCheck`, `runHealthCheck`, `setHealth` | 03:15 each day. Skipped for a lock that confirmed a real change in the last 24 hours. Otherwise puts a random throwaway code in the range's last slot (never given to a code) and deletes it once the lock confirms. If the lock does not take it after 3 tries, the owner is notified once and the Active page shows a red banner with Retry now; a notice follows when it works again. Added after the lock silently stopped taking changes on 2026-12-11. |
 | Self-upgrade | `sync` | Deploying code does not re-run `initialize()`. `state.initVersion` differs from `APP_VERSION` after a deploy, so the next sync re-subscribes and re-schedules. |
-| UI | `activePage`, `inactivePage`, `editPage`, `logPage`, `settingsPage` | Hubitat pages linked from a top row of buttons (Hubitat has no native tabs). |
+| UI | `activePage`, `inactivePage`, `editPage`, `schedulesPage`, `scheduleEditPage`, `logPage`, `settingsPage` | Hubitat pages linked from a top row of buttons (Hubitat has no native tabs). Active and Inactive list codes A to Z, ignoring capitals. |
+| Shared schedules | `codeWindows`, `schedulesPage`, `saveSchedule`, `deleteSchedule` | A code's When is Always on, a shared schedule, its own custom hours, or Disabled. A scheduled code with `scheduleId` uses that schedule's windows, so editing the schedule moves every code on it. A missing schedule gives no windows: the code fails closed. A schedule in use cannot be deleted. "Daytime" (Mon-Sun 8:00 AM-7:00 PM) is seeded once. |
+| Deferred Save | `requestSave`, `flushPendingSave` | Save buttons only mark a save pending. The save runs on the page redraw that follows, or from a 3-second timer. See Known limits for why. |
 
 ## State
 
@@ -35,7 +37,9 @@ All in the app's `state` (persisted by the hub as JSON, so map keys are strings)
 
 | Key | Shape | Notes |
 | --- | --- | --- |
-| `codes` | id -> `{id, name, pin, slot, lockIds, mode, startDate, endDate, windows}` | `pin` is `encrypt()`ed. `mode` is `always`, `scheduled` or `disabled`. A window is `{days: ["1".."7"], start: "HH:mm", end: "HH:mm"}`, Monday = 1. |
+| `codes` | id -> `{id, name, pin, slot, lockIds, mode, scheduleId, notifyOnUse, startDate, endDate, windows}` | `pin` is `encrypt()`ed. `mode` is `always`, `scheduled` or `disabled`. A scheduled code has either `scheduleId` or its own `windows`. A window is `{days: ["1".."7"], start: "HH:mm", end: "HH:mm"}`, Monday = 1. |
+| `schedules` | id -> `{id, name, windows}` | Shared schedules. Ids are `s1`, `s2`, ... |
+| `pendingSave` | `code`, `schedule` or null | A Save clicked but not yet run. |
 | `queue` | lockId -> list of `{op, slot, codeId, attempts}` | Waiting commands. |
 | `inflight` | lockId -> the one command sent and not yet confirmed | Plus `sentAt`. |
 | `owned` | lockId -> slots this app has put on that lock | Only these (plus slots of the app's own codes) are ever deleted. |
@@ -69,4 +73,5 @@ The app is declared `singleThreaded: true`, so the hub never runs two of its han
 
 - The scheduling horizon is 8 days. A code whose next change is further out shows "not within the next week" and is picked up by the daily midnight boundary as it comes into range.
 - Hubitat app pages cannot navigate after a button press, so Save shows "Saved" in place.
+- Clicking a button while still typing in a text box makes the hub UI send the click (`/installedapp/btn`) before the typed values (`/installedapp/update/json`). A button handler that reads text settings sees the old values, which is why Save is deferred (found 2026-12-11 from the browser's network log).
 - The deploy script uses undocumented hub endpoints (see [development.md](development.md)). A firmware update could change them; the script fails loudly if it does.
