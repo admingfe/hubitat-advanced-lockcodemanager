@@ -80,8 +80,17 @@ Write-Host "Deployed. Hub version is now $($result.version)." -ForegroundColor G
 
 # Smoke test: render the read-only pages of every installed copy of the app on the hub.
 # (editPage is skipped: opening it loads a code into the editor.)
-$types = Invoke-RestMethod -WebSession $session -Uri "$base/hub2/userAppTypes" -TimeoutSec 20
-$instances = @(($types | Where-Object { $_.id -eq $id }).usedBy)
+# Right after an update the hub can briefly list no installed copies, so ask a few times.
+$instances = @()
+for ($try = 1; $try -le 5 -and $instances.Count -eq 0; $try++) {
+    if ($try -gt 1) { Start-Sleep -Seconds 2 }
+    $types = Invoke-RestMethod -WebSession $session -Uri "$base/hub2/userAppTypes" -TimeoutSec 20
+    $instances = @(($types | Where-Object { $_.id -eq $id }).usedBy | Where-Object { $_ })
+}
+if ($instances.Count -eq 0) {
+    Write-Host "WARNING: no installed copy of the app found on the hub, so no pages were checked." -ForegroundColor Yellow
+    exit 0
+}
 $bad = 0
 foreach ($inst in $instances) {
     foreach ($page in @("activePage", "inactivePage", "logPage", "settingsPage")) {
