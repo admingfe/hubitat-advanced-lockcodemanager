@@ -1,0 +1,18 @@
+# hubitat-advanced-lockcodemanager
+
+A Hubitat app (one Groovy file) that schedules lock codes by day and time. It belongs to Going Fast Enough (GFE): keep it separate from Breathing Records.
+
+- **Read first:** [docs/architecture.md](docs/architecture.md) for how it works, [docs/development.md](docs/development.md) for test and deploy.
+- **App:** `apps/AdvancedLockCodeManager.groovy`. **Tests:** `tests/run-tests.groovy`, run with `scripts/test.ps1`.
+- **Hub:** C-7 at http://192.168.7.147 on the home network. App code id 388. Lock is device 2, "Front Door Lock".
+- **Never** log, print or display a PIN, including in your own tool output. When reading the lock's `lockCodes` from the hub, mask the `code` values before printing.
+- **Never** change slots 1 to 99 on the lock. They hold codes set by the built-in Lock Code Manager, including the master code.
+- GitHub account for this repo: `admingfe` (`gh auth switch` if needed).
+
+## Shipping
+
+`/ship` reads this section:
+
+- **Gates:** `powershell -File scripts\test.ps1` (also the pre-commit hook).
+- **Bringing in origin:** rebase is fine; one worker.
+- **Deploy:** `powershell -File scripts\deploy.ps1` after the push. It reports the hub's new code version; that number is the deploy check.

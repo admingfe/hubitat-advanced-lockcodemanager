@@ -1,0 +1,74 @@
+# Development
+
+## Set up a machine
+
+```powershell
+git clone https://github.com/admingfe/hubitat-advanced-lockcodemanager C:\github_repos\gfe\hubitat-advanced-lockcodemanager
+cd C:\github_repos\gfe\hubitat-advanced-lockcodemanager
+powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
+```
+
+`bootstrap.ps1` is safe to run again at any time. It:
+
+1. Installs Java 11 (Eclipse Temurin) and Groovy 2.5 with winget if they are missing. Groovy 2.5 is the closest current release to the Groovy 2.4 the hub runs, so code that passes here does not use newer syntax the hub would reject.
+2. Points git at `scripts/git-hooks`, whose pre-commit hook runs the tests.
+3. Links Claude Code's project memory to `.claude-memory/` and installs the shared dev-practices.
+4. Checks for `local.env` (only needed if hub login is turned on).
+
+The PC must be on the same network as the hub (192.168.7.147) to deploy. Tests do not need the hub.
+
+## Everyday loop
+
+| Step | Command |
+| --- | --- |
+| Run tests | `powershell -File scripts\test.ps1` |
+| Deploy to the hub | `powershell -File scripts\deploy.ps1` (runs the tests first) |
+| Commit | `git commit` (the hook runs the tests; a red test blocks the commit) |
+
+Deploying replaces the app's code on the hub. It does not touch the installed app's settings, codes or schedules; the new code runs from the app's next event.
+
+## Tests
+
+`tests/run-tests.groovy` loads the app file on a stub of the Hubitat app sandbox (`HubitatAppBase`) and runs plain `assert` tests. A `FakeLock` stands in for the Generic Z-Wave Lock driver: it records commands and, unless told otherwise, updates its codes and fires `codeChanged` the way the real driver does.
+
+- `persist()` round-trips `state` through JSON after each step, because the hub does that between executions (integer map keys come back as strings). Call it in new tests after every handler call.
+- Time is fixed with `app.clock`; tests use Los Angeles time and Monday 2027-01-04.
+- Set `TEST_TRACE=1` to print stack traces for failures.
+
+Add a test for every bug before fixing it.
+
+## Deploying: how it works
+
+`scripts/deploy.ps1` uses the hub's own web endpoints, the same ones Hubitat Package Manager uses. Hubitat does not document them:
+
+| Call | Purpose |
+| --- | --- |
+| `GET /hub2/userAppTypes` | Find our app code by name and namespace (`gfe`). Currently id 388. |
+| `GET /app/ajax/code?id=N` | Read the current version number. |
+| `POST /app/ajax/update` (id, version, source) | Replace the code. The hub compiles it and returns `status` and the new `version`, or an error message if it does not compile. |
+| `POST /app/save` | Create the app code the first time. |
+
+It talks plain HTTP: the hub has no trusted certificate, and the traffic stays on the local network.
+
+**Hub login:** If hub security is turned on, create `local.env` in the repo root (it is gitignored):
+
+```
+HUBITAT_USERNAME=...
+HUBITAT_PASSWORD=...
+```
+
+This repo's `local.env` is separate from `C:\github_repos\gfe\local.env`, which belongs to the dashboard. The two share no credentials.
+
+## First install on the hub (one time)
+
+1. Hubitat: Apps, Add User App, Advanced Lock Code Manager.
+2. Settings: choose the Front Door Lock, keep slots 100 to 149, pick a notification device. Done.
+3. Add a test code with a window starting 5 minutes from now and 5 minutes long. Watch the Log page: "Added" then "Deleted".
+4. Reboot the hub during a window, and again after one closes; confirm the code is restored or removed within a minute of the hub coming back.
+
+## Rules for changes
+
+- Never log or display a PIN. Pass names and slots only to `addLog`, `logDebug` and `notifyOwner`.
+- Keep schedule and diff logic in plain functions with no hub calls, so they stay testable.
+- Stay inside Groovy 2.4: no lambdas (`->` in Java style), no `var`, no `!in`, no `?.[]`.
+- Anything that can delete a code must go through `planActions`, which enforces the reserved range and slot ownership.

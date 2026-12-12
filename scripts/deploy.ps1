@@ -1,0 +1,79 @@
+# Pushes apps\AdvancedLockCodeManager.groovy to the hub's Apps Code, after the tests pass.
+#     powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
+#
+# Uses the hub's own web UI endpoints (the same ones Hubitat Package Manager uses; Hubitat does
+# not document them):
+#   GET  /hub2/userAppTypes      list app code, to find ours by name + namespace
+#   GET  /app/ajax/code?id=N     current version number of that code
+#   POST /app/ajax/update        id, version, source -> hub compiles it, returns status + version
+#   POST /app/save               create the app code the first time
+# Plain HTTP on the local network: the hub has no trusted certificate.
+# Updating the code does not touch the installed app's settings or state; the hub uses the new
+# code on the app's next run.
+
+[CmdletBinding()]
+param(
+    [string]$HubHost = "192.168.7.147",
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = "Stop"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$appFile = Join-Path $repoRoot "apps\AdvancedLockCodeManager.groovy"
+$appName = "Advanced Lock Code Manager"
+$appNamespace = "gfe"
+$base = "http://$HubHost"
+
+if (-not $SkipTests) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test.ps1")
+    if ($LASTEXITCODE -ne 0) { Write-Host "Tests failed; not deploying." -ForegroundColor Red; exit 1 }
+}
+
+$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+
+# Hub login, only if hub security is turned on. Credentials live in this repo's local.env (gitignored).
+$localEnv = Join-Path $repoRoot "local.env"
+if (Test-Path $localEnv) {
+    $vars = @{}
+    Get-Content $localEnv | Where-Object { $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*)$' } | ForEach-Object { $vars[$Matches[1]] = $Matches[2].Trim() }
+    if ($vars["HUBITAT_USERNAME"]) {
+        Invoke-WebRequest -UseBasicParsing -WebSession $session -Method Post -Uri "$base/login" `
+            -Body @{ username = $vars["HUBITAT_USERNAME"]; password = $vars["HUBITAT_PASSWORD"]; submit = "Login" } | Out-Null
+    }
+}
+
+function Find-AppCodeId {
+    $types = Invoke-RestMethod -WebSession $session -Uri "$base/hub2/userAppTypes" -TimeoutSec 20
+    $match = $types | Where-Object { $_.name -eq $appName -and $_.namespace -eq $appNamespace } | Select-Object -First 1
+    if ($match) { return [int]$match.id }
+    return $null
+}
+
+$source = [System.IO.File]::ReadAllText($appFile, [System.Text.Encoding]::UTF8)
+$id = Find-AppCodeId
+
+if (-not $id) {
+    Write-Host "Creating '$appName' in Apps Code on $HubHost..." -ForegroundColor Cyan
+    try {
+        Invoke-WebRequest -UseBasicParsing -WebSession $session -Method Post -Uri "$base/app/save" -MaximumRedirection 0 `
+            -Body @{ id = ""; version = ""; create = ""; source = $source } | Out-Null
+    } catch {
+        # The hub answers a successful create with a redirect to the editor page, which Windows
+        # PowerShell 5.1 reports as an error. Whether it worked is checked by the lookup below.
+    }
+    $id = Find-AppCodeId
+    if (-not $id) { Write-Host "Create did not produce the app code. The hub probably rejected the source; paste it into Apps Code once to see the error." -ForegroundColor Red; exit 1 }
+    Write-Host "Created app code id $id." -ForegroundColor Green
+    exit 0
+}
+
+$current = Invoke-RestMethod -WebSession $session -Uri "$base/app/ajax/code?id=$id" -TimeoutSec 20
+Write-Host "Updating app code id $id (hub version $($current.version))..." -ForegroundColor Cyan
+$result = Invoke-RestMethod -WebSession $session -Method Post -Uri "$base/app/ajax/update" -TimeoutSec 60 `
+    -Body @{ id = $id; version = $current.version; source = $source }
+
+if ($result.status -ne "success") {
+    Write-Host "Hub rejected the code: $($result.errorMessage)" -ForegroundColor Red
+    exit 1
+}
+Write-Host "Deployed. Hub version is now $($result.version)." -ForegroundColor Green

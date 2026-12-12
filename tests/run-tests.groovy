@@ -1,0 +1,412 @@
+/**
+ * Test runner for apps/AdvancedLockCodeManager.groovy.
+ *
+ * Loads the app script on a stub of the Hubitat app sandbox (HubitatAppBase below), then runs
+ * plain assert-based tests. No external libraries, so it runs offline with Groovy 2.5.
+ *
+ *   powershell -File scripts\test.ps1
+ */
+
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import org.codehaus.groovy.control.CompilerConfiguration
+
+// ------------------------------------------------------------------------------------
+// Hubitat sandbox stub
+// ------------------------------------------------------------------------------------
+
+abstract class HubitatAppBase extends Script {
+    Map state = [:]
+    Map settings = [:]
+    long clock = 0L
+    List logs = []
+    List scheduled = []
+    List subscriptions = []
+    List rendered = []
+    Map location = [timeZone: TimeZone.getTimeZone("America/Los_Angeles")]
+    Map log = [
+        debug: { m -> logs << "DEBUG " + m },
+        info : { m -> logs << "INFO " + m },
+        warn : { m -> logs << "WARN " + m },
+        error: { m -> logs << "ERROR " + m }
+    ]
+    Map app = [
+        updateSetting: { String k, v -> settings[k] = (v instanceof Map ? v.value : v) },
+        removeSetting: { String k -> settings.remove(k) }
+    ]
+
+    long now() { clock }
+
+    /** Script.setProperty writes to the binding; tests need `app.clock = x` to set the real field. */
+    void setProperty(String name, Object v) {
+        if (this.metaClass.hasProperty(this, name)) this.metaClass.setProperty(this, name, v)
+        else super.setProperty(name, v)
+    }
+    String encrypt(String s) { s == null ? null : "ENC:" + s.reverse() }
+    String decrypt(String s) { s?.startsWith("ENC:") ? s.substring(4).reverse() : s }
+
+    def definition(Map m) {}
+    def preferences(Closure c) {}
+    def page(Map m) {}
+    def subscribe(Object... a) { subscriptions << a.toList() }
+    def unsubscribe() { subscriptions.clear() }
+    def unschedule() { scheduled.clear() }
+    def runEvery15Minutes(String h) { scheduled << [every15: h] }
+    def schedule(String cron, String h) { scheduled << [cron: cron, handler: h] }
+    def runOnce(Date d, String h, Map o = [:]) { scheduled.removeAll { it.handler == h }; scheduled << [at: d.time, handler: h] }
+    def runIn(Number sec, String h, Map o = [:]) { scheduled.removeAll { it.handler == h }; scheduled << [at: clock + sec * 1000L, handler: h] }
+
+    def dynamicPage(Map m, Closure c) { rendered << "page:" + m.name; c.call(); return m.name }
+    def section(Closure c) { c.call() }
+    def section(String t, Closure c) { c.call() }
+    def section(Map m, String t, Closure c) { c.call() }
+    def paragraph(Object t) { rendered << t.toString() }
+    def href(Map m) { rendered << ("href:" + m.title + " | " + (m.description ?: "")) }
+    def input(Map m) { rendered << "input:" + m.name }
+    def input(String n, String t) { rendered << "input:" + n }
+    def input(Map m, String n, String t) { rendered << "input:" + n }
+
+    /** Hubitat persists state as JSON between executions: integer map keys come back as strings. */
+    void persist() { state = new JsonSlurper().parseText(JsonOutput.toJson(state)) as Map }
+}
+
+class FakeLock {
+    String id
+    String displayName
+    Map slots = [:]          // slot(String) -> [name:, code:]
+    List commands = []
+    def app
+    boolean autoRespond = true
+
+    def currentValue(String attr) {
+        if (attr == "lockCodes") return JsonOutput.toJson(slots)
+        return null
+    }
+    def setCode(int slot, String pin, String name) {
+        commands << [op: "set", slot: slot]
+        if (autoRespond) { slots[slot as String] = [code: pin, name: name]; fire("added") }
+    }
+    def deleteCode(int slot) {
+        commands << [op: "delete", slot: slot]
+        if (autoRespond) { slots.remove(slot as String); fire("deleted") }
+    }
+    def getCodes() { commands << [op: "getCodes"] }
+    void fire(String value) { app.codeChangedHandler([device: this, value: value]); app.persist() }
+}
+
+def loadApp() {
+    def cfg = new CompilerConfiguration()
+    cfg.scriptBaseClass = HubitatAppBase.name
+    def shell = new GroovyShell(this.class.classLoader, new Binding(), cfg)
+    def app = shell.parse(new File(args[0]))
+    app.run()
+    return app
+}
+
+// ------------------------------------------------------------------------------------
+// Tiny test framework
+// ------------------------------------------------------------------------------------
+
+int passed = 0
+List failures = []
+def test = { String name, Closure body ->
+    try {
+        body.call(loadApp())
+        passed++
+    } catch (Throwable t) {
+        failures << "FAIL ${name}: ${t.message?.readLines()?.take(12)?.join('\n    ')}"
+        if (System.getenv("TEST_TRACE")) t.stackTrace.take(14).each { println "    at ${it}" }
+    }
+}
+
+ZoneId LA = ZoneId.of("America/Los_Angeles")
+def at = { int y, int mo, int d, int h, int mi -> ZonedDateTime.of(y, mo, d, h, mi, 0, 0, LA).toInstant().toEpochMilli() }
+// 2027-01-04 is a Monday.
+def MON = { int h, int m -> at(2027, 1, 4, h, m) }
+def weekday = [id: "a", name: "Cleaner", slot: 100, lockIds: ["1"], mode: "scheduled",
+               windows: [[days: ["1", "2", "3", "4", "5"], start: "08:00", end: "17:00"]]]
+def overnight = [id: "b", name: "Night", slot: 101, lockIds: ["1"], mode: "scheduled",
+                 windows: [[days: ["5"], start: "22:00", end: "06:00"]]]
+
+// ------------------------------------------------------------------------------------
+// Schedule logic
+// ------------------------------------------------------------------------------------
+
+test("weekday window opens at start and closes at end") { app ->
+    assert !app.isCodeActive(weekday, MON(7, 59), LA)
+    assert app.isCodeActive(weekday, MON(8, 0), LA)
+    assert app.isCodeActive(weekday, MON(16, 59), LA)
+    assert !app.isCodeActive(weekday, MON(17, 0), LA)
+    assert !app.isCodeActive(weekday, at(2027, 1, 9, 10, 0), LA)   // Saturday
+}
+
+test("overnight window runs past midnight into the next day") { app ->
+    assert app.isCodeActive(overnight, at(2027, 1, 8, 23, 0), LA)   // Fri 23:00
+    assert app.isCodeActive(overnight, at(2027, 1, 9, 5, 59), LA)   // Sat 05:59
+    assert !app.isCodeActive(overnight, at(2027, 1, 9, 6, 0), LA)   // Sat 06:00
+    assert !app.isCodeActive(overnight, at(2027, 1, 7, 23, 0), LA)  // Thu 23:00
+    assert !app.isCodeActive(overnight, at(2027, 1, 8, 5, 0), LA)   // Fri 05:00 (Thu not selected)
+}
+
+test("start equal to end means all day") { app ->
+    Map c = [mode: "scheduled", windows: [[days: ["1"], start: "00:00", end: "00:00"]]]
+    assert app.isCodeActive(c, MON(0, 0), LA)
+    assert app.isCodeActive(c, MON(23, 59), LA)
+    assert !app.isCodeActive(c, at(2027, 1, 5, 0, 0), LA)
+}
+
+test("multiple windows per code") { app ->
+    Map c = [mode: "scheduled", windows: [[days: ["1"], start: "08:00", end: "10:00"], [days: ["6"], start: "13:00", end: "17:00"]]]
+    assert app.isCodeActive(c, MON(9, 0), LA)
+    assert !app.isCodeActive(c, MON(12, 0), LA)
+    assert app.isCodeActive(c, at(2027, 1, 9, 14, 0), LA)
+}
+
+test("date range is inclusive of both dates") { app ->
+    Map c = [mode: "always", startDate: "2027-01-04", endDate: "2027-01-05"]
+    assert !app.isCodeActive(c, at(2027, 1, 3, 23, 59), LA)
+    assert app.isCodeActive(c, MON(0, 0), LA)
+    assert app.isCodeActive(c, at(2027, 1, 5, 23, 59), LA)
+    assert !app.isCodeActive(c, at(2027, 1, 6, 0, 0), LA)
+}
+
+test("disabled is never active, always-on always is") { app ->
+    assert !app.isCodeActive([mode: "disabled"], MON(9, 0), LA)
+    assert app.isCodeActive([mode: "always"], MON(3, 0), LA)
+}
+
+test("next change is the window end while open, the next start while closed") { app ->
+    assert app.nextChange(weekday, MON(9, 0), LA) == MON(17, 0)
+    assert app.nextChange(weekday, MON(18, 0), LA) == at(2027, 1, 5, 8, 0)
+    assert app.nextChange(weekday, at(2027, 1, 8, 18, 0), LA) == at(2027, 1, 11, 8, 0)  // Fri evening -> Mon
+    assert app.nextChange([mode: "always"], MON(9, 0), LA) == null
+    assert app.nextChange([mode: "always", endDate: "2027-01-04"], MON(9, 0), LA) == at(2027, 1, 5, 0, 0)
+}
+
+test("next change is correct across the spring-forward DST change") { app ->
+    Map daily = [mode: "scheduled", windows: [[days: ["1", "2", "3", "4", "5", "6", "7"], start: "09:00", end: "17:00"]]]
+    long satEvening = ZonedDateTime.of(2026, 3, 7, 18, 0, 0, 0, LA).toInstant().toEpochMilli()
+    assert app.nextChange(daily, satEvening, LA) == ZonedDateTime.of(2026, 3, 8, 9, 0, 0, 0, LA).toInstant().toEpochMilli()
+}
+
+test("next tick is the earliest boundary across codes") { app ->
+    Map codes = [a: weekday, b: overnight, c: [mode: "always"], d: [mode: "disabled"]]
+    assert app.nextTick(codes, MON(9, 0), LA) == MON(17, 0)
+    assert app.nextTick([c: [mode: "always"]], MON(9, 0), LA) == null
+}
+
+// ------------------------------------------------------------------------------------
+// Lock contents
+// ------------------------------------------------------------------------------------
+
+test("lockCodes parses the Generic Z-Wave Lock shape seen on the real hub") { app ->
+    // Shape recorded from the Front Door Lock on 2026-12-11 (values replaced).
+    Map m = app.parseLockCodes('{"11":{"code":"1111","name":"A"},"18":{"name":"B","code":"2222"}}')
+    assert m.keySet() == [11, 18] as Set
+    assert m[18].code == "2222"
+    assert app.parseLockCodes(null) == [:]
+    assert app.parseLockCodes(app.encrypt('{"5":{"code":"1234","name":"E"}}'))[5].name == "E"
+}
+
+test("plan adds missing, fixes wrong PIN, deletes only owned slots in range") { app ->
+    Map current = [100: [code: "1111"], 101: [code: "9999"], 102: [code: "3333"], 103: [code: "4444"], 5: [code: "5555"]]
+    List a = app.planActions([100: "1111", 101: "2222", 104: "5555"], current, 100, 149, [100, 101, 102, 104] as Set)
+    assert a.contains([op: "set", slot: 101])        // wrong PIN
+    assert a.contains([op: "set", slot: 104])        // missing
+    assert a.contains([op: "delete", slot: 102])     // owned, no longer wanted
+    assert !a.any { it.slot == 100 }                 // already right
+    assert !a.any { it.slot == 103 }                 // in range but not ours: left alone
+    assert !a.any { it.slot == 5 }                   // outside range
+}
+
+test("a PIN the driver hides does not cause endless re-sends") { app ->
+    assert app.planActions([100: "1111"], [100: [code: "****"]], 100, 149, [100] as Set) == []
+}
+
+// ------------------------------------------------------------------------------------
+// Validation
+// ------------------------------------------------------------------------------------
+
+test("validation catches duplicates, bad PINs, empty schedules and reversed dates") { app ->
+    Map other = [id: "x", name: "Other", pin: app.encrypt("1234"), lockIds: ["1"], mode: "always"]
+    Map c = [id: "new1", name: "Guest", lockIds: ["1"], mode: "scheduled", windows: []]
+    List errs = app.validateCode(c, "1234", [x: other], [:], [:])
+    assert errs.any { it.contains("Other") }
+    assert errs.any { it.contains("at least one window") }
+    assert app.validateCode(c + [mode: "always"], "12", [:], [:], [:]).any { it.contains("4 to 8") }
+    assert app.validateCode(c + [mode: "always"], "12345", [:], ["1": 4], [:]).any { it.contains("4-digit") }
+    assert app.validateCode(c + [mode: "always"], "5555", [:], [:], ["1": ["5555"]]).any { it.contains("does not manage") }
+    assert app.validateCode(c + [mode: "always", startDate: "2027-01-05", endDate: "2027-01-04"], "5555", [:], [:], [:]).any { it.contains("before start") }
+    assert app.validateCode(c + [mode: "always"], "5555", [x: other], [:], [:]) == []
+}
+
+// ------------------------------------------------------------------------------------
+// End to end on a fake lock
+// ------------------------------------------------------------------------------------
+
+def setup = { app, Map lockOpts = [:] ->
+    FakeLock lock = new FakeLock([id: "1", displayName: "Front Door", app: app] + lockOpts)
+    lock.slots["3"] = [code: "7777", name: "Master"]
+    app.settings.locks = [lock]
+    app.settings.notifyDevices = [[deviceNotification: { m -> app.logs << "NOTIFY " + m }]]
+    app.clock = MON(7, 0)
+    app.state.codes = [a: weekday + [pin: app.encrypt("4321")]]
+    app.initialize()
+    app.persist()
+    return lock
+}
+
+test("code is added when its window opens and deleted when it closes") { app ->
+    FakeLock lock = setup(app)
+    assert lock.commands == []
+    assert app.scheduled.find { it.handler == "tick" }.at == MON(8, 0)
+
+    app.clock = MON(8, 0); app.tick(); app.persist()
+    assert lock.commands == [[op: "set", slot: 100]]
+    assert lock.slots["100"].code == "4321"
+    assert app.state.inflight == [:]
+    assert app.state.owned["1"] == [100]
+
+    app.clock = MON(17, 0); app.tick(); app.persist()
+    assert lock.commands.last() == [op: "delete", slot: 100]
+    assert !lock.slots.containsKey("100")
+    assert lock.slots.containsKey("3")                  // master code untouched
+    assert app.state.log.any { it.msg.contains("Deleted Cleaner") }
+}
+
+test("reconcile after a hub outage deletes a code whose window closed") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(8, 0); app.tick(); app.persist()
+    // Hub is down at 17:00; it comes back at 19:00.
+    app.clock = MON(19, 0); app.systemStartHandler([:]); app.persist()
+    assert !lock.slots.containsKey("100")
+}
+
+test("reconcile restores a code removed from the lock behind the app's back") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(8, 0); app.tick(); app.persist()
+    lock.slots.remove("100")
+    app.clock = MON(8, 15); app.reconcile(); app.persist()
+    assert lock.slots["100"].code == "4321"
+}
+
+test("a failing lock is retried 3 times, then the owner is notified, and no PIN is ever logged") { app ->
+    FakeLock lock = setup(app, [autoRespond: false])
+    app.settings.logEnable = true
+    app.clock = MON(8, 0); app.tick(); app.persist()
+    assert lock.commands.size() == 1
+    lock.fire("failed")
+    assert lock.commands.size() == 2
+    lock.fire("failed")
+    assert lock.commands.size() == 3
+    lock.fire("failed")
+    assert lock.commands.size() == 3
+    assert app.logs.any { it.startsWith("NOTIFY") && it.contains("Cleaner") }
+    assert app.state.inflight == [:]
+    assert !app.logs.any { it.contains("4321") }
+    assert !app.state.log.any { it.msg.contains("4321") }
+}
+
+test("no confirmation within the timeout triggers a resend") { app ->
+    FakeLock lock = setup(app, [autoRespond: false])
+    app.clock = MON(8, 0); app.tick(); app.persist()
+    app.clock = MON(8, 0) + 46000L; app.checkInflight(); app.persist()
+    assert lock.commands.size() == 2
+    // The lock finally takes it; the next check confirms.
+    lock.slots["100"] = [code: "4321", name: "Cleaner"]
+    app.lockCodesHandler([device: lock]); app.persist()
+    assert app.state.inflight == [:]
+}
+
+test("commands to one lock go one at a time") { app ->
+    FakeLock lock = setup(app, [autoRespond: false])
+    app.state.codes.b = [id: "b", name: "Second", slot: 101, lockIds: ["1"], mode: "always", pin: app.encrypt("8642")]
+    app.clock = MON(8, 0); app.tick(); app.persist()
+    assert lock.commands.size() == 1
+    lock.slots[lock.commands[0].slot as String] = [code: lock.commands[0].slot == 100 ? "4321" : "8642", name: "x"]
+    lock.fire("added")
+    assert lock.commands.size() == 2
+}
+
+test("deleting a code removes it from the lock even though it is no longer in the app") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    assert lock.slots.containsKey("100")
+    app.state.editingId = "a"
+    app.deleteFromEditor(); app.persist()
+    assert !lock.slots.containsKey("100")
+}
+
+test("a code set outside the app inside the range is never deleted") { app ->
+    FakeLock lock = setup(app)
+    lock.slots["120"] = [code: "1357", name: "Set elsewhere"]
+    app.clock = MON(9, 0); app.reconcile(); app.persist()
+    assert lock.slots.containsKey("120")
+}
+
+// ------------------------------------------------------------------------------------
+// Editor and pages
+// ------------------------------------------------------------------------------------
+
+test("add a code through the editor: slot assigned, PIN encrypted, page shows no PIN") { app ->
+    FakeLock lock = setup(app)
+    app.state.codes = [:]
+    app.editPage([id: "new"])
+    app.settings.e_name = "Guest"
+    app.settings.e_pin = "2468"
+    app.settings.e_locks = ["1"]
+    app.settings.e_mode = "scheduled"
+    app.settings.e_winCount = 1
+    app.settings.e_w0_days = ["1"]
+    app.settings.e_w0_start = "2027-01-04T08:30:00.000-0800"
+    app.settings.e_w0_end = "2027-01-04T09:30:00.000-0800"
+    app.appButtonHandler("btnSave"); app.persist()
+    assert app.state.editErrors == []
+    Map saved = app.state.codes.values().first()
+    assert saved.slot == 100
+    assert saved.pin != "2468" && app.decrypt(saved.pin) == "2468"
+    assert saved.windows == [[days: ["1"], start: "08:30", end: "09:30"]]
+    assert app.settings.e_pin == null
+    app.clock = MON(8, 30); app.tick(); app.persist()
+    assert lock.slots["100"].code == "2468"
+    app.rendered.clear()
+    app.activePage()
+    assert app.rendered.any { it.contains("Guest") }
+    assert !app.rendered.any { it.contains("2468") }
+}
+
+test("editing loads the stored code and a blank PIN keeps the old one") { app ->
+    setup(app)
+    app.editPage([id: "a"])
+    assert app.settings.e_name == "Cleaner"
+    assert app.settings.e_w0_start.toString().contains("T08:00")
+    app.settings.e_name = "Cleaner 2"
+    app.appButtonHandler("btnSave"); app.persist()
+    assert app.state.codes.a.name == "Cleaner 2"
+    assert app.decrypt(app.state.codes.a.pin) == "4321"
+}
+
+test("editor shows errors instead of saving a bad code") { app ->
+    setup(app)
+    app.editPage([id: "new"])
+    app.settings.e_name = ""
+    app.appButtonHandler("btnSave")
+    assert app.state.editErrors.any { it.contains("Name") }
+    assert app.state.codes.size() == 1
+}
+
+test("every page renders") { app ->
+    setup(app)
+    app.clock = MON(9, 0)
+    ["activePage", "inactivePage", "logPage", "settingsPage"].each { app."$it"() }
+    app.editPage([id: "a"])
+    assert app.rendered.findAll { it.startsWith("page:") }.size() == 5
+}
+
+// ------------------------------------------------------------------------------------
+
+failures.each { println it }
+println "${passed} passed, ${failures.size()} failed"
+if (failures) System.exit(1)

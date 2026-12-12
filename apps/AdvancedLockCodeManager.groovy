@@ -1,0 +1,723 @@
+/**
+ * Advanced Lock Code Manager
+ *
+ * Adds a lock code when its schedule window opens and deletes it when the window closes.
+ * The lock does no scheduling; the hub does. All codes live in this app's state, PINs encrypted.
+ *
+ * Safety rules (see docs/spec.md):
+ *  - Only slots inside the reserved range are ever touched. Keep the master code outside it.
+ *  - Never log or display a PIN.
+ *  - One command per lock at a time; each is confirmed against the lock's lockCodes before the next.
+ */
+
+import groovy.json.JsonSlurper
+import groovy.transform.Field
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+@Field static final String APP_VERSION = "0.1.0"
+@Field static final int MAX_ATTEMPTS = 3
+@Field static final int CONFIRM_TIMEOUT_SEC = 45
+@Field static final int MAX_LOG = 100
+@Field static final int MAX_WINDOWS = 4
+@Field static final int HORIZON_DAYS = 8
+@Field static final Map DAY_NAMES = ["1": "Mon", "2": "Tue", "3": "Wed", "4": "Thu", "5": "Fri", "6": "Sat", "7": "Sun"]
+@Field static final Map MODES = ["always": "Always on", "scheduled": "Scheduled", "disabled": "Disabled"]
+
+definition(
+    name: "Advanced Lock Code Manager",
+    namespace: "gfe",
+    author: "GFE",
+    description: "Lock codes with per-code day and time schedules",
+    category: "Safety & Security",
+    singleThreaded: true,
+    iconUrl: "",
+    iconX2Url: ""
+)
+
+preferences {
+    page(name: "activePage")
+    page(name: "inactivePage")
+    page(name: "editPage")
+    page(name: "logPage")
+    page(name: "settingsPage")
+}
+
+// =====================================================================================
+// Pure schedule logic: no hub calls, covered by tests/run-tests.groovy
+// =====================================================================================
+
+int hhmmToMin(String hm) {
+    String[] p = hm.split(":")
+    return (p[0] as int) * 60 + (p[1] as int)
+}
+
+/** A window {days: ["1".."7"], start: "HH:mm", end: "HH:mm"}. end < start runs past midnight; end == start is all day. */
+boolean windowOpen(Map w, int dow, int prevDow, int minute) {
+    List days = (w?.days ?: []).collect { it as int }
+    if (!days || !w.start || !w.end) return false
+    int s = hhmmToMin(w.start as String)
+    int e = hhmmToMin(w.end as String)
+    if (s < e) return days.contains(dow) && minute >= s && minute < e
+    if (s == e) return days.contains(dow)
+    return (days.contains(dow) && minute >= s) || (days.contains(prevDow) && minute < e)
+}
+
+boolean isCodeActive(Map code, long ms, ZoneId zone) {
+    if (!code || code.mode == "disabled") return false
+    ZonedDateTime t = Instant.ofEpochMilli(ms).atZone(zone)
+    LocalDate d = t.toLocalDate()
+    if (code.startDate && d.isBefore(LocalDate.parse(code.startDate as String))) return false
+    if (code.endDate && d.isAfter(LocalDate.parse(code.endDate as String))) return false
+    if (code.mode == "always") return true
+    int minute = t.getHour() * 60 + t.getMinute()
+    int dow = t.getDayOfWeek().getValue()
+    int prev = dow == 1 ? 7 : dow - 1
+    return (code.windows ?: []).any { Map w -> windowOpen(w, dow, prev, minute) }
+}
+
+/** Every instant after ms at which this code could open or close, within the horizon. */
+List boundaries(Map code, long ms, ZoneId zone) {
+    if (!code || code.mode == "disabled") return []
+    if (code.mode == "always" && !code.startDate && !code.endDate) return []
+    LocalDate today = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+    TreeSet out = new TreeSet()
+    for (int i = -1; i <= HORIZON_DAYS; i++) {
+        LocalDate d = today.plusDays(i)
+        out << d.atStartOfDay(zone).toInstant().toEpochMilli()
+        if (code.mode == "scheduled") {
+            (code.windows ?: []).each { Map w ->
+                [w.start, w.end].each { hm ->
+                    if (hm) out << d.atTime(LocalTime.parse(hm as String)).atZone(zone).toInstant().toEpochMilli()
+                }
+            }
+        }
+    }
+    return out.findAll { it > ms } as List
+}
+
+/** When this code next turns on or off, or null if it does not change within the horizon. */
+Long nextChange(Map code, long ms, ZoneId zone) {
+    boolean cur = isCodeActive(code, ms, zone)
+    for (b in boundaries(code, ms, zone)) {
+        if (isCodeActive(code, b as long, zone) != cur) return b as Long
+    }
+    return null
+}
+
+/** Earliest boundary across all codes, used to schedule the next sync. */
+Long nextTick(Map codes, long ms, ZoneId zone) {
+    Long best = null
+    (codes ?: [:]).values().each { Map c ->
+        List b = boundaries(c, ms, zone)
+        if (b && (best == null || (b[0] as long) < best)) best = b[0] as Long
+    }
+    return best
+}
+
+/** slot -> code for every code that should be on this lock right now. */
+Map desiredForLock(Map codes, String lockId, long ms, ZoneId zone) {
+    Map out = [:]
+    (codes ?: [:]).values().each { Map c ->
+        if ((c.lockIds ?: []).collect { it as String }.contains(lockId) && isCodeActive(c, ms, zone)) {
+            out[c.slot as int] = c
+        }
+    }
+    return out
+}
+
+/**
+ * Compare what should be on the lock with what is on it, inside the reserved range only.
+ * desiredPins: slot -> PIN. current: slot -> [name:, code:]. A code the driver will not reveal
+ * (blank or masked) counts as matching, so an unreadable PIN never causes an endless re-set.
+ * owned: slots this app put on the lock. A code in the range that the app did not put there is
+ * never deleted, so a badly chosen range cannot wipe codes set elsewhere.
+ */
+List planActions(Map desiredPins, Map current, int first, int last, Set owned) {
+    List actions = []
+    for (int slot = first; slot <= last; slot++) {
+        String want = desiredPins[slot] as String
+        Map have = current[slot] as Map
+        if (want != null) {
+            String haveCode = have?.code as String
+            boolean readable = haveCode && haveCode ==~ /\d+/
+            if (have == null || (readable && haveCode != want)) actions << [op: "set", slot: slot]
+        } else if (have != null && owned.contains(slot)) {
+            actions << [op: "delete", slot: slot]
+        }
+    }
+    return actions
+}
+
+/** lockCodes attribute -> slot(int) -> [name:, code:]. Decrypts if the driver encrypts it. */
+Map parseLockCodes(String raw) {
+    if (!raw) return [:]
+    String json = raw.trim().startsWith("{") ? raw : decrypt(raw)
+    if (!json) return [:]
+    Map parsed = new JsonSlurper().parseText(json) as Map
+    Map out = [:]
+    parsed.each { k, v -> if ((k as String).isInteger()) out[(k as String) as int] = v }
+    return out
+}
+
+Integer firstFreeSlot(Map codes, int first, int last, String exceptId) {
+    Set used = (codes ?: [:]).values().findAll { it.id != exceptId }.collect { it.slot as int } as Set
+    for (int s = first; s <= last; s++) if (!used.contains(s)) return s
+    return null
+}
+
+/**
+ * Returns a list of problems with a code before it is saved. pinPlain is null when unchanged.
+ * foreignPins: lockId -> PINs already on that lock outside this app (the lock rejects duplicates).
+ */
+List validateCode(Map code, String pinPlain, Map codes, Map lockCodeLength, Map foreignPins) {
+    List errs = []
+    if (!code.name?.trim()) errs << "Name is required."
+    if (!code.lockIds) errs << "Pick at least one lock."
+    if (pinPlain == null && !code.pin) errs << "PIN is required."
+    if (pinPlain != null) {
+        if (!(pinPlain ==~ /\d{4,8}/)) errs << "PIN must be 4 to 8 digits."
+        (code.lockIds ?: []).each { lid ->
+            Integer len = lockCodeLength[lid as String] as Integer
+            if (len && pinPlain.length() != len) errs << "This lock needs ${len}-digit PINs."
+        }
+    }
+    String pin = pinPlain != null ? pinPlain : (code.pin ? decrypt(code.pin as String) : null)
+    if (pin) {
+        (code.lockIds ?: []).each { lid ->
+            if (((foreignPins ?: [:])[lid as String] ?: []).contains(pin)) errs << "That PIN is already on the lock as a code this app does not manage."
+        }
+        (codes ?: [:]).values().each { Map other ->
+            if (other.id == code.id || other.mode == "disabled") return
+            boolean sharesLock = (other.lockIds ?: []).any { (code.lockIds ?: []).contains(it) }
+            if (sharesLock && decrypt(other.pin as String) == pin) errs << "Another code (${other.name}) already uses this PIN on the same lock."
+        }
+    }
+    if (code.mode == "scheduled" && !(code.windows ?: []).any { it.days && it.start && it.end }) {
+        errs << "A scheduled code needs at least one window with days and times."
+    }
+    if (code.startDate && code.endDate && LocalDate.parse(code.endDate as String).isBefore(LocalDate.parse(code.startDate as String))) {
+        errs << "End date is before start date."
+    }
+    return errs.unique()
+}
+
+// =====================================================================================
+// Lifecycle
+// =====================================================================================
+
+def installed() { initialize() }
+
+def updated() {
+    unsubscribe()
+    unschedule()
+    initialize()
+}
+
+def initialize() {
+    if (state.codes == null) state.codes = [:]
+    if (state.queue == null) state.queue = [:]
+    if (state.inflight == null) state.inflight = [:]
+    if (state.log == null) state.log = []
+    if (state.owned == null) state.owned = [:]
+    if (settings.locks) {
+        subscribe(settings.locks, "codeChanged", "codeChangedHandler")
+        subscribe(settings.locks, "lockCodes", "lockCodesHandler")
+    }
+    subscribe(location, "systemStart", "systemStartHandler")
+    runEvery15Minutes("reconcile")
+    schedule("0 30 3 ? * *", "refreshLockCodes")
+    sync("initialize")
+}
+
+def systemStartHandler(evt) { sync("hub restart") }
+def reconcile() { sync("15-minute check") }
+def tick() { sync("schedule") }
+
+def refreshLockCodes() {
+    (settings.locks ?: []).each { it.getCodes() }
+}
+
+ZoneId hubZone() {
+    return (location?.timeZone ?: TimeZone.getDefault()).toZoneId()
+}
+
+int slotFirst() { (settings.slotFirst ?: 100) as int }
+int slotLast() { (settings.slotLast ?: 149) as int }
+
+/** Slots this app has put on a lock, plus every slot assigned to one of its codes on that lock. */
+Set ownedSlots(String lockId) {
+    Set s = ((state.owned ?: [:])[lockId] ?: []).collect { it as int } as Set
+    (state.codes ?: [:]).values().each { c ->
+        if ((c.lockIds ?: []).collect { it as String }.contains(lockId)) s << (c.slot as int)
+    }
+    return s
+}
+
+def markOwned(String lockId, int slot, boolean owned) {
+    Map all = state.owned ?: [:]
+    List l = ((all[lockId] ?: []) as List).collect { it as int }
+    l.removeAll { it == slot }
+    if (owned) l << slot
+    all[lockId] = l
+    state.owned = all
+}
+
+def lockById(String id) { (settings.locks ?: []).find { it.id as String == id } }
+
+/** Bring every lock in line with the schedule, then set the timer for the next change. */
+def sync(String reason) {
+    long t = now()
+    ZoneId zone = hubZone()
+    Map codes = state.codes ?: [:]
+    (settings.locks ?: []).each { lock ->
+        String lid = lock.id as String
+        Map desired = desiredForLock(codes, lid, t, zone)
+        Map desiredPins = [:]
+        desired.each { slot, c -> desiredPins[slot] = decrypt(c.pin as String) }
+        Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
+        planActions(desiredPins, current, slotFirst(), slotLast(), ownedSlots(lid)).each { Map a ->
+            // For a delete, name the code that owns the slot so the log reads well.
+            Map c = (desired[a.slot as int] ?: codes.values().find { (it.slot as int) == (a.slot as int) }) as Map
+            enqueue(lid, [op: a.op, slot: a.slot, codeId: c?.id, attempts: 0])
+        }
+        pump(lid)
+    }
+    Long next = nextTick(codes, t, zone)
+    if (next != null) runOnce(new Date(next), "tick", [overwrite: true])
+    logDebug("sync (${reason}) done; next change ${next ? fmt(next) : 'none'}")
+}
+
+// =====================================================================================
+// Command queue: one command per lock, confirmed, retried, then notified
+// =====================================================================================
+
+def enqueue(String lockId, Map op) {
+    Map queues = state.queue ?: [:]
+    List q = (queues[lockId] ?: []) as List
+    Map inflight = (state.inflight ?: [:])[lockId] as Map
+    if (inflight && inflight.slot == op.slot && inflight.op == op.op && inflight.codeId == op.codeId) return
+    q.removeAll { it.slot == op.slot }
+    q << op
+    queues[lockId] = q
+    state.queue = queues
+}
+
+def pump(String lockId) {
+    Map inflightAll = state.inflight ?: [:]
+    if (inflightAll[lockId]) return
+    Map queues = state.queue ?: [:]
+    List q = (queues[lockId] ?: []) as List
+    if (!q) return
+    Map op = q.remove(0) as Map
+    queues[lockId] = q
+    state.queue = queues
+    def lock = lockById(lockId)
+    Map code = op.codeId ? (state.codes ?: [:])[op.codeId] as Map : null
+    if (!lock || (op.op == "set" && !code)) {
+        pump(lockId)
+        return
+    }
+    op.attempts = ((op.attempts ?: 0) as int) + 1
+    op.sentAt = now()
+    inflightAll[lockId] = op
+    state.inflight = inflightAll
+    if (op.op == "set") {
+        lock.setCode(op.slot as int, decrypt(code.pin as String), code.name as String)
+    } else {
+        lock.deleteCode(op.slot as int)
+    }
+    logDebug("${lock.displayName}: sent ${op.op} slot ${op.slot}, attempt ${op.attempts}")
+    runIn(CONFIRM_TIMEOUT_SEC, "checkInflight", [overwrite: true])
+}
+
+boolean opSatisfied(Map op, Map current, Map code) {
+    Map have = current[op.slot as int] as Map
+    if (op.op == "delete") return have == null
+    if (have == null) return false
+    String haveCode = have.code as String
+    if (!(haveCode ==~ /\d+/)) return true
+    return code && haveCode == decrypt(code.pin as String)
+}
+
+/** Returns true when the in-flight command for this lock is confirmed. */
+boolean confirm(String lockId) {
+    Map op = (state.inflight ?: [:])[lockId] as Map
+    def lock = lockById(lockId)
+    if (!op || !lock) return false
+    Map code = op.codeId ? (state.codes ?: [:])[op.codeId] as Map : null
+    Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
+    if (!opSatisfied(op, current, code)) return false
+    markOwned(lockId, op.slot as int, op.op == "set")
+    String what = op.op == "set" ? "Added" : "Deleted"
+    addLog(lock.displayName as String, "${what} ${code?.name ?: 'code'} in slot ${op.slot}")
+    clearInflight(lockId)
+    pump(lockId)
+    return true
+}
+
+def clearInflight(String lockId) {
+    Map inflightAll = state.inflight ?: [:]
+    inflightAll.remove(lockId)
+    state.inflight = inflightAll
+}
+
+def retryOrGiveUp(String lockId, String why) {
+    Map op = (state.inflight ?: [:])[lockId] as Map
+    if (!op) return
+    def lock = lockById(lockId)
+    String lockName = lock?.displayName ?: lockId
+    Map code = op.codeId ? (state.codes ?: [:])[op.codeId] as Map : null
+    String codeName = code?.name ?: "code"
+    clearInflight(lockId)
+    if ((op.attempts as int) < MAX_ATTEMPTS) {
+        logDebug("${lockName}: ${op.op} slot ${op.slot} ${why}; retrying")
+        Map queues = state.queue ?: [:]
+        List q = (queues[lockId] ?: []) as List
+        q.removeAll { it.slot == op.slot }
+        q.add(0, op)
+        queues[lockId] = q
+        state.queue = queues
+    } else {
+        String msg = "${lockName}: could not ${op.op} ${codeName} in slot ${op.slot} after ${MAX_ATTEMPTS} tries (${why})"
+        addLog(lockName, "FAILED: " + msg)
+        notifyOwner("Lock code problem - " + msg)
+    }
+    pump(lockId)
+}
+
+def codeChangedHandler(evt) {
+    String lockId = evt.device.id as String
+    if (!(state.inflight ?: [:])[lockId]) return
+    if (evt.value == "failed") {
+        retryOrGiveUp(lockId, "lock reported failure")
+    } else {
+        confirm(lockId)
+    }
+}
+
+def lockCodesHandler(evt) {
+    confirm(evt.device.id as String)
+}
+
+def checkInflight() {
+    long t = now()
+    boolean waiting = false
+    (state.inflight ?: [:]).keySet().collect { it as String }.each { String lid ->
+        if (confirm(lid)) return
+        Map op = (state.inflight ?: [:])[lid] as Map
+        if (!op) return
+        if (t - (op.sentAt as long) >= CONFIRM_TIMEOUT_SEC * 1000L) {
+            retryOrGiveUp(lid, "no confirmation from the lock")
+        } else {
+            waiting = true
+        }
+    }
+    if (waiting || (state.inflight ?: [:])) runIn(CONFIRM_TIMEOUT_SEC, "checkInflight", [overwrite: true])
+}
+
+// =====================================================================================
+// Logging and notifications (never include a PIN)
+// =====================================================================================
+
+def addLog(String lockName, String msg) {
+    List l = (state.log ?: []) as List
+    l.add(0, [t: now(), lock: lockName, msg: msg])
+    while (l.size() > MAX_LOG) l.remove(l.size() - 1)
+    state.log = l
+    log.info "${lockName}: ${msg}"
+}
+
+def notifyOwner(String msg) {
+    log.warn msg
+    (settings.notifyDevices ?: []).each { it.deviceNotification(msg) }
+}
+
+def logDebug(String msg) { if (settings.logEnable) log.debug msg }
+
+String fmt(Long ms) {
+    if (ms == null) return ""
+    return Instant.ofEpochMilli(ms).atZone(hubZone()).format(DateTimeFormatter.ofPattern("EEE MMM d, h:mm a"))
+}
+
+// =====================================================================================
+// Pages
+// =====================================================================================
+
+def navRow(String current) {
+    section {
+        [["activePage", "Active"], ["inactivePage", "Inactive"], ["editPage", "Add code"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
+            href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 2, params: (p[0] == "editPage" ? [id: "new"] : [:]))
+        }
+    }
+}
+
+String lockNames(Map c) {
+    (c.lockIds ?: []).collect { lockById(it as String)?.displayName ?: "?" }.join(", ")
+}
+
+String scheduleText(Map c) {
+    if (c.mode != "scheduled") return MODES[c.mode] ?: c.mode
+    (c.windows ?: []).collect { w ->
+        "${(w.days ?: []).sort().collect { DAY_NAMES[it as String] }.join(' ')} ${w.start}-${w.end}"
+    }.join("; ")
+}
+
+def activePage() {
+    if (!settings.locks) return settingsPage()
+    dynamicPage(name: "activePage", title: "Lock codes: active now", install: true, uninstall: true) {
+        navRow("activePage")
+        long t = now()
+        ZoneId zone = hubZone()
+        List active = (state.codes ?: [:]).values().findAll { isCodeActive(it, t, zone) }.sort { it.slot as int }
+        section {
+            if (!active) paragraph "No codes are active right now."
+            active.each { Map c ->
+                Long nc = nextChange(c, t, zone)
+                String until = nc ? "until ${fmt(nc)}" : "no end"
+                href(name: "edit_${c.id}", page: "editPage", params: [id: c.id], title: "${c.name}  (slot ${c.slot})",
+                     description: "${lockNames(c)} - ${until} - PIN ****")
+            }
+        }
+        List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
+        if (pending) section { paragraph "${pending.size()} lock command(s) waiting to be confirmed." }
+    }
+}
+
+def inactivePage() {
+    dynamicPage(name: "inactivePage", title: "Lock codes: not active now") {
+        navRow("inactivePage")
+        long t = now()
+        ZoneId zone = hubZone()
+        List inactive = (state.codes ?: [:]).values().findAll { !isCodeActive(it, t, zone) }.sort { it.name }
+        section {
+            if (!inactive) paragraph "Every code is active right now."
+            inactive.each { Map c ->
+                String when
+                if (c.mode == "disabled") when = "disabled"
+                else {
+                    Long nc = nextChange(c, t, zone)
+                    when = nc ? "turns on ${fmt(nc)}" : "not within the next week"
+                }
+                href(name: "edit_${c.id}", page: "editPage", params: [id: c.id], title: "${c.name}  (slot ${c.slot})",
+                     description: "${lockNames(c)} - ${scheduleText(c)} - ${when}")
+            }
+        }
+    }
+}
+
+def logPage() {
+    dynamicPage(name: "logPage", title: "Recent lock code events") {
+        navRow("logPage")
+        section {
+            List l = (state.log ?: []) as List
+            if (!l) paragraph "Nothing yet."
+            paragraph l.collect { "${fmt(it.t as Long)} - ${it.lock} - ${it.msg}" }.join("<br>")
+        }
+    }
+}
+
+def settingsPage() {
+    dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
+        navRow("settingsPage")
+        section("Locks") {
+            input "locks", "capability.lockCodes", title: "Locks this app manages", multiple: true, required: true, submitOnChange: true
+        }
+        section("Reserved slots") {
+            paragraph "The app only adds and deletes codes in this slot range. Keep your master code outside it."
+            input "slotFirst", "number", title: "First slot", defaultValue: 100, range: "1..250", required: true
+            input "slotLast", "number", title: "Last slot", defaultValue: 149, range: "1..250", required: true
+        }
+        section("Notifications") {
+            input "notifyDevices", "capability.notification", title: "Notify when a lock fails to take a change", multiple: true, required: false
+        }
+        section("Advanced") {
+            input "logEnable", "bool", title: "Debug logging (never includes PINs)", defaultValue: false
+            paragraph "Version ${APP_VERSION}"
+        }
+    }
+}
+
+// ----- Add / Edit -----
+
+List editKeys() {
+    List k = ["e_name", "e_pin", "e_locks", "e_mode", "e_startDate", "e_endDate", "e_winCount"]
+    (0..<MAX_WINDOWS).each { i -> k += ["e_w${i}_days", "e_w${i}_start", "e_w${i}_end"] }
+    return k
+}
+
+def clearEditSettings() { editKeys().each { app.removeSetting(it) } }
+
+/** Hubitat time inputs return an ISO date-time; keep HH:mm. */
+String toHHmm(def v) {
+    if (!v) return null
+    String s = v as String
+    if (s ==~ /\d{2}:\d{2}/) return s
+    return s.length() >= 16 ? s.substring(11, 16) : null
+}
+
+String timeSetting(String hm) {
+    // A full date-time string so the time picker shows the stored value.
+    return hm ? "${LocalDate.now(hubZone())}T${hm}:00.000" : null
+}
+
+def loadIntoEditor(String id) {
+    clearEditSettings()
+    state.editingId = id
+    state.editErrors = []
+    state.editSaved = false
+    Map c = id == "new" ? null : (state.codes ?: [:])[id] as Map
+    if (!c) {
+        state.editingId = "new"
+        app.updateSetting("e_mode", [type: "enum", value: "scheduled"])
+        app.updateSetting("e_winCount", [type: "number", value: 1])
+        return
+    }
+    app.updateSetting("e_name", [type: "text", value: c.name])
+    app.updateSetting("e_locks", [type: "enum", value: c.lockIds])
+    app.updateSetting("e_mode", [type: "enum", value: c.mode])
+    if (c.startDate) app.updateSetting("e_startDate", [type: "date", value: c.startDate])
+    if (c.endDate) app.updateSetting("e_endDate", [type: "date", value: c.endDate])
+    List ws = (c.windows ?: []) as List
+    app.updateSetting("e_winCount", [type: "number", value: Math.max(1, ws.size())])
+    ws.eachWithIndex { Map w, int i ->
+        app.updateSetting("e_w${i}_days", [type: "enum", value: w.days])
+        app.updateSetting("e_w${i}_start", [type: "time", value: timeSetting(w.start as String)])
+        app.updateSetting("e_w${i}_end", [type: "time", value: timeSetting(w.end as String)])
+    }
+}
+
+def editPage(params) {
+    if (params?.id) loadIntoEditor(params.id as String)
+    String id = state.editingId ?: "new"
+    Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
+    dynamicPage(name: "editPage", title: existing ? "Edit ${existing.name}" : "Add a code") {
+        navRow("editPage")
+        if (state.editSaved) section { paragraph "<b>Saved.</b> The locks update within a minute." }
+        if (state.editErrors) section { paragraph "<span style='color:#b00'>${(state.editErrors as List).join('<br>')}</span>" }
+        section("Code") {
+            input "e_name", "text", title: "Name", required: false
+            input "e_pin", "password", title: existing ? "PIN (leave blank to keep the current one)" : "PIN (4 to 8 digits)", required: false
+            Map lockOpts = [:]
+            (settings.locks ?: []).each { lockOpts[it.id as String] = it.displayName }
+            input "e_locks", "enum", title: "Locks", options: lockOpts, multiple: true, required: false
+            if (existing) paragraph "Slot ${existing.slot}"
+        }
+        section("When") {
+            input "e_mode", "enum", title: "Mode", options: MODES, required: false, submitOnChange: true
+            input "e_startDate", "date", title: "Start date (optional)", required: false
+            input "e_endDate", "date", title: "End date (optional)", required: false
+        }
+        if (settings.e_mode == "scheduled") {
+            int n = Math.min(MAX_WINDOWS, Math.max(1, (settings.e_winCount ?: 1) as int))
+            (0..<n).each { i ->
+                section("Window ${i + 1}") {
+                    input "e_w${i}_days", "enum", title: "Days", options: DAY_NAMES, multiple: true, required: false
+                    input "e_w${i}_start", "time", title: "From", required: false, width: 6
+                    input "e_w${i}_end", "time", title: "To (earlier than From means it ends the next day)", required: false, width: 6
+                }
+            }
+            section {
+                input "e_winCount", "number", title: "Number of windows", range: "1..${MAX_WINDOWS}", submitOnChange: true, required: false
+            }
+        }
+        section {
+            input "btnSave", "button", title: "Save"
+            if (existing) input "btnDelete", "button", title: "Delete this code"
+        }
+    }
+}
+
+/** Builds a code map from the editor inputs. Returns [code, pinPlain]. */
+List codeFromEditor() {
+    String id = state.editingId ?: "new"
+    Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
+    Map c = [
+        id       : existing?.id ?: "c" + now(),
+        name     : (settings.e_name ?: "").trim(),
+        pin      : existing?.pin,
+        slot     : existing?.slot,
+        lockIds  : ((settings.e_locks ?: []) as List).collect { it as String },
+        mode     : settings.e_mode ?: "scheduled",
+        startDate: settings.e_startDate ?: null,
+        endDate  : settings.e_endDate ?: null,
+        windows  : []
+    ]
+    if (c.mode == "scheduled") {
+        int n = Math.min(MAX_WINDOWS, Math.max(1, (settings.e_winCount ?: 1) as int))
+        (0..<n).each { i ->
+            List days = ((settings["e_w${i}_days"] ?: []) as List).collect { it as String }
+            String s = toHHmm(settings["e_w${i}_start"])
+            String e = toHHmm(settings["e_w${i}_end"])
+            if (days || s || e) c.windows << [days: days, start: s, end: e]
+        }
+    }
+    String pinPlain = settings.e_pin ? (settings.e_pin as String).trim() : null
+    return [c, pinPlain]
+}
+
+Map lockCodeLengths() {
+    Map out = [:]
+    (settings.locks ?: []).each { l ->
+        def v = l.currentValue("codeLength")
+        if (v) out[l.id as String] = v as Integer
+    }
+    return out
+}
+
+/** lockId -> PINs on that lock in slots this app does not own. */
+Map foreignPins() {
+    Map out = [:]
+    (settings.locks ?: []).each { l ->
+        String lid = l.id as String
+        Set mine = ownedSlots(lid)
+        out[lid] = parseLockCodes(l.currentValue("lockCodes") as String).findAll { k, v -> !mine.contains(k as int) }.collect { k, v -> v?.code as String }
+    }
+    return out
+}
+
+def saveFromEditor() {
+    List built = codeFromEditor()
+    Map c = built[0] as Map
+    String pinPlain = built[1] as String
+    Map codes = state.codes ?: [:]
+    List errs = validateCode(c, pinPlain, codes, lockCodeLengths(), foreignPins())
+    if (c.slot == null) {
+        Integer s = firstFreeSlot(codes, slotFirst(), slotLast(), c.id as String)
+        if (s == null) errs << "No free slot left in the reserved range ${slotFirst()}-${slotLast()}."
+        c.slot = s
+    }
+    if (errs) {
+        state.editErrors = errs
+        state.editSaved = false
+        return
+    }
+    if (pinPlain != null) c.pin = encrypt(pinPlain)
+    codes[c.id] = c
+    state.codes = codes
+    app.removeSetting("e_pin")
+    state.editingId = c.id
+    state.editErrors = []
+    state.editSaved = true
+    addLog("app", "Saved ${c.name} (slot ${c.slot}, ${scheduleText(c)})")
+    sync("code saved")
+}
+
+def deleteFromEditor() {
+    String id = state.editingId
+    Map codes = state.codes ?: [:]
+    Map c = codes.remove(id) as Map
+    state.codes = codes
+    if (c) addLog("app", "Deleted ${c.name} (slot ${c.slot})")
+    loadIntoEditor("new")
+    sync("code deleted")
+}
+
+def appButtonHandler(String btn) {
+    if (btn == "btnSave") saveFromEditor()
+    else if (btn == "btnDelete") deleteFromEditor()
+}

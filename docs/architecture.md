@@ -1,0 +1,63 @@
+# Architecture
+
+## In one paragraph
+
+The app is a single Groovy file, `apps/AdvancedLockCodeManager.groovy`, installed on the Hubitat hub as a user app. It keeps every code and schedule in its own state. Whenever something might have changed (a window boundary, a save, a hub restart, every 15 minutes), it works out which codes *should* be on each lock right now and compares that with what the lock reports in its `lockCodes` attribute. It then queues the adds and deletes needed to close the gap and sends them to the lock one at a time, confirming each. The lock itself does no scheduling.
+
+## Pieces
+
+```
+            +--------------------+     setCode / deleteCode      +-----------------+
+ timers --->|  sync(reason)      |---- one at a time, per lock -->|  Yale Z-Wave    |
+ (window    |   desired vs       |                               |  lock (Generic  |
+  edges,    |   lockCodes        |<--- codeChanged, lockCodes ----|  Z-Wave Lock    |
+  15 min,   |   -> queue         |      events (confirmation)     |  driver)        |
+  restart)  +--------------------+                               +-----------------+
+                 ^      |
+   pages (UI) ---+      +--> state: codes, queue, inflight, owned, log
+```
+
+| Part | Functions | What it does |
+| --- | --- | --- |
+| Schedule logic (pure) | `isCodeActive`, `windowOpen`, `boundaries`, `nextChange`, `nextTick` | Answers "is this code on at instant T?" and "when does that next change?" in the hub's time zone using `java.time`, so DST is handled by the calendar. No hub calls, fully unit tested. |
+| Diff (pure) | `desiredForLock`, `planActions`, `parseLockCodes` | Turns desired codes and the lock's current codes into a list of `set` / `delete` actions inside the reserved slot range. |
+| Validation (pure) | `validateCode`, `firstFreeSlot` | Checks a code before it is saved. |
+| Sync | `sync`, `tick`, `reconcile`, `systemStartHandler`, `refreshLockCodes` | Runs the diff for every lock, queues actions, and schedules the next `tick` with `runOnce` at the next window edge. |
+| Command queue | `enqueue`, `pump`, `confirm`, `retryOrGiveUp`, `checkInflight`, `codeChangedHandler`, `lockCodesHandler` | At most one command in flight per lock. A command is confirmed when the lock's `lockCodes` shows the result. A `failed` event or 45 seconds without confirmation means a retry; after 3 tries the owner is notified. |
+| UI | `activePage`, `inactivePage`, `editPage`, `logPage`, `settingsPage` | Hubitat pages linked from a top row of buttons (Hubitat has no native tabs). |
+
+## State
+
+All in the app's `state` (persisted by the hub as JSON, so map keys are strings):
+
+| Key | Shape | Notes |
+| --- | --- | --- |
+| `codes` | id -> `{id, name, pin, slot, lockIds, mode, startDate, endDate, windows}` | `pin` is `encrypt()`ed. `mode` is `always`, `scheduled` or `disabled`. A window is `{days: ["1".."7"], start: "HH:mm", end: "HH:mm"}`, Monday = 1. |
+| `queue` | lockId -> list of `{op, slot, codeId, attempts}` | Waiting commands. |
+| `inflight` | lockId -> the one command sent and not yet confirmed | Plus `sentAt`. |
+| `owned` | lockId -> slots this app has put on that lock | Only these (plus slots of the app's own codes) are ever deleted. |
+| `log` | newest-first list of `{t, lock, msg}`, max 100 | Shown on the Log page. Never contains a PIN. |
+| `editingId`, `editErrors`, `editSaved` | editor scratch | The editor's inputs are settings named `e_*`. |
+
+The app is declared `singleThreaded: true`, so the hub never runs two of its handlers at once and these read-modify-write updates cannot race.
+
+## Safety rules, and where they are enforced
+
+1. **Only the reserved slot range is touched** (`planActions`, default 100 to 149). The master code and the built-in Lock Code Manager's codes (slots 1 to 18 today) are outside it.
+2. **Only slots the app itself set are deleted** (`ownedSlots`). A code someone else put inside the range is left alone.
+3. **An unreadable PIN on the lock counts as a match**, so a driver that masks PINs cannot cause endless re-sends.
+4. **PINs never appear in logs, notifications or pages.** There is a test that drives a full failure cycle and searches every log line for the PIN.
+5. **Drift is repaired**: on hub restart and every 15 minutes the full diff runs again, so a missed command or an outage heals itself.
+
+## The lock, as seen on the hub (Dec 11, 2026)
+
+- Device 2, "Front Door Lock", driver Generic Z-Wave Lock, securely paired. Hub: C-7, firmware 2.5.0.159, at 192.168.7.147.
+- `lockCodes` is plain JSON, for example `{"11":{"code":"1234","name":"A"}}` (driver setting `optEncrypt` is off). `maxCodes` is 250; there is no `codeLength` attribute.
+- Commands: `setCode`, `deleteCode`, `getCodes`, `setCodeLength`, `lock`, `unlock`, `refresh`, `configure`.
+- `codeChanged` values seen: `added`. The driver also sends `changed`, `deleted` and `failed`. The app does not rely on the event payload; it re-reads `lockCodes` to confirm.
+
+## Known limits
+
+- The scheduling horizon is 8 days. A code whose next change is further out shows "not within the next week" and is picked up by the daily midnight boundary as it comes into range.
+- Hubitat app pages cannot navigate after a button press, so Save shows "Saved" in place.
+- The deploy script uses undocumented hub endpoints (see [development.md](development.md)). A firmware update could change them; the script fails loudly if it does.
