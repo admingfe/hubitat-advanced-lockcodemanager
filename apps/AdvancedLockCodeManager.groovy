@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.5.1"
+@Field static final String APP_VERSION = "0.5.2"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -597,6 +597,16 @@ String fmtTime(Long ms) {
     return Instant.ofEpochMilli(ms).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a"))
 }
 
+/** "at 7:00 PM today", "at 8:00 AM tomorrow", or "Thu Jan 7, 9:00 AM". */
+String whenText(Long ms, Long nowMs) {
+    ZoneId z = hubZone()
+    LocalDate d = Instant.ofEpochMilli(ms).atZone(z).toLocalDate()
+    LocalDate today = Instant.ofEpochMilli(nowMs).atZone(z).toLocalDate()
+    if (d == today) return "at ${fmtTime(ms)} today"
+    if (d == today.plusDays(1)) return "at ${fmtTime(ms)} tomorrow"
+    return fmt(ms)
+}
+
 String fmt(Long ms) {
     if (ms == null) return ""
     return Instant.ofEpochMilli(ms).atZone(hubZone()).format(DateTimeFormatter.ofPattern("EEE MMM d, h:mm a"))
@@ -679,9 +689,9 @@ def activePage(params = null) {
             if (!active) paragraph "No codes are active right now."
             active.each { Map c ->
                 Long nc = nextChange(c, t, zone)
-                String until = nc ? "until ${fmt(nc)}" : "no end"
+                String off = nc ? " - off ${whenText(nc, t)}" : ""
                 href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockStatusText(c)} - ${scheduleText(c)} - ${until} - PIN ${pinText(c, reveal)}")
+                     description: "${lockStatusText(c)} - ${scheduleText(c)}${off} - PIN ${pinText(c, reveal)}")
             }
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
@@ -763,7 +773,7 @@ def inactivePage(params = null) {
                 if (c.mode == "disabled") when = "disabled"
                 else {
                     Long nc = nextChange(c, t, zone)
-                    when = nc ? "turns on ${fmt(nc)}" : "not within the next week"
+                    when = nc ? "on ${whenText(nc, t)}" : "not within the next week"
                 }
                 href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
                      description: "${lockNames(c)} - ${scheduleText(c)} - ${when} - PIN ${pinText(c, reveal)}")

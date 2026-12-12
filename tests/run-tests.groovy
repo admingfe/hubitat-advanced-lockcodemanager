@@ -443,6 +443,27 @@ test("schedule Save also waits for the typed values") { app ->
     assert app.state.schedules.values()*.name.contains("Weekdays")
 }
 
+test("status reads 'off at 7:00 PM today', not 'until <date>'") { app ->
+    // 2026-12-11: "Daytime - until Fri Dec 11, 7:00 PM" read like an end date for the code.
+    setup(app)
+    app.state.codes = [:]
+    app.initialize()
+    String day = app.state.schedules.keySet().first()
+    app.state.codes.d = [id: "d", name: "Day", slot: 100, lockIds: ["1"], mode: "scheduled", scheduleId: day, windows: [], pin: app.encrypt("5551")]
+    app.state.codes.a = [id: "a", name: "Always", slot: 101, lockIds: ["1"], mode: "always", windows: [], pin: app.encrypt("5552")]
+    app.persist()
+    app.clock = MON(9, 0)
+    app.rendered.clear(); app.activePage([:])
+    String day1 = app.rendered.find { it.startsWith("href:Day ") }
+    String alw = app.rendered.find { it.startsWith("href:Always ") }
+    assert day1.contains("off at 7:00 PM today") && !day1.contains("until")
+    assert !alw.contains("no end") && !alw.contains("until")
+    app.clock = MON(20, 0)
+    app.rendered.clear(); app.inactivePage([:])
+    assert app.rendered.find { it.startsWith("href:Day ") }.contains("on at 8:00 AM tomorrow")
+    assert app.whenText(MON(9, 0) + 3L * 86400000L, MON(9, 0)) == "Thu Jan 7, 9:00 AM"
+}
+
 test("every page renders") { app ->
     setup(app)
     app.clock = MON(9, 0)
