@@ -1,0 +1,1 @@
+- [reference_hubitat_page_params](reference_hubitat_page_params.md) - Hubitat passes the href params map to every page method; declare pages as def x(params = null)
