@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.1.1"
+@Field static final String APP_VERSION = "0.1.2"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int MAX_LOG = 100
@@ -468,6 +468,7 @@ String scheduleText(Map c) {
 }
 
 def activePage(params = null) {
+    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     if (!settings.locks) return settingsPage()
     dynamicPage(name: "activePage", title: "Lock codes: active now", install: true, uninstall: true) {
         navRow("activePage")
@@ -489,6 +490,7 @@ def activePage(params = null) {
 }
 
 def inactivePage(params = null) {
+    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     dynamicPage(name: "inactivePage", title: "Lock codes: not active now") {
         navRow("inactivePage")
         long t = now()
@@ -511,6 +513,7 @@ def inactivePage(params = null) {
 }
 
 def logPage(params = null) {
+    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     dynamicPage(name: "logPage", title: "Recent lock code events") {
         navRow("logPage")
         section {
@@ -522,6 +525,7 @@ def logPage(params = null) {
 }
 
 def settingsPage(params = null) {
+    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
         navRow("settingsPage")
         section("Locks") {
@@ -592,7 +596,12 @@ def loadIntoEditor(String id) {
 }
 
 def editPage(params = null) {
-    if (params?.id) loadIntoEditor(params.id as String)
+    // Hubitat re-sends the same params on every re-render (button press, submitOnChange), so load
+    // the editor only when arriving from another page or for a different code.
+    if (params?.id && params.id as String != state.editorParamsId) {
+        loadIntoEditor(params.id as String)
+        state.editorParamsId = params.id as String
+    }
     String id = state.editingId ?: "new"
     Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
     dynamicPage(name: "editPage", title: existing ? "Edit ${existing.name}" : "Add a code") {

@@ -405,6 +405,33 @@ test("every page renders") { app ->
     assert app.rendered.findAll { it.startsWith("page:") }.size() == 5
 }
 
+test("the editor survives Hubitat re-sending the page params after Save") { app ->
+    // Bug 2026-12-11: Hubitat calls editPage([id: "new"]) again after every button press or
+    // submitOnChange, which reset the form and wiped the errors, so Save looked like it did nothing.
+    setup(app)
+    app.state.codes = [:]
+    app.editPage([id: "new"])
+    app.settings.e_name = "Guest"
+    app.settings.e_pin = "12"            // too short
+    app.settings.e_locks = ["1"]
+    app.settings.e_mode = "always"
+    app.appButtonHandler("btnSave")
+    app.rendered.clear()
+    app.editPage([id: "new"])            // the hub's re-render
+    assert app.settings.e_name == "Guest"
+    assert app.rendered.any { it.contains("4 to 8 digits") }
+    app.settings.e_pin = "2468"
+    app.appButtonHandler("btnSave"); app.persist()
+    app.rendered.clear()
+    app.editPage([id: "new"])
+    assert app.state.codes.size() == 1
+    assert app.rendered.any { it.contains("Saved") }
+    // Leaving the editor and clicking Add code again gives a blank form.
+    app.activePage([:])
+    app.editPage([id: "new"])
+    assert !app.settings.e_name
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".
