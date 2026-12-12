@@ -801,6 +801,21 @@ test("a new code never gets a slot holding a code the app does not manage") { ap
     assert lock.slots["1"].code == "1111" && lock.slots["3"].code == "7777"
 }
 
+test("Add code is a button beside Show PINs on Active only, not a tab") { app ->
+    setup(app)
+    app.rendered.clear(); app.activePage([:])
+    int add = app.rendered.findIndexOf { it.startsWith("href:+ Add code") }
+    int pins = app.rendered.indexOf("input:btnShowPins_activePage")
+    assert add >= 0 && Math.abs(add - pins) == 1
+    assert app.hrefParams["addCode"].id == "new"
+    ["inactivePage", "schedulesPage", "logPage", "settingsPage"].each { pg ->
+        app.rendered.clear(); app."$pg"([:])
+        assert !app.rendered.any { it.contains("Add code") }
+    }
+    app.rendered.clear(); app.editPage([id: "a", n: "1"])
+    assert !app.rendered.any { it.startsWith("href:Add code") || it.startsWith("href:<b>Add code") }
+}
+
 test("every page renders") { app ->
     setup(app)
     app.clock = MON(9, 0)
@@ -832,7 +847,7 @@ test("the editor survives Hubitat re-sending the page params after Save") { app 
     assert app.rendered.any { it.contains("Saved") }
     // Leaving the editor and clicking Add code again gives a blank form.
     app.activePage([:])
-    app.editPage(app.hrefParams["nav_editPage"])
+    app.editPage(app.hrefParams["addCode"])
     assert !app.settings.e_name
 }
 
@@ -979,7 +994,7 @@ test("a new code starts with the lock selected when the app has only one lock") 
     // With two locks, the user chooses.
     app.settings.locks << new FakeLock(id: "2", displayName: "Back Door", app: app)
     app.activePage([:])
-    app.editPage(app.hrefParams["nav_editPage"])
+    app.editPage(app.hrefParams["addCode"])
     assert !app.settings.e_locks
 }
 

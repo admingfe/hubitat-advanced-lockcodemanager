@@ -20,7 +20,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.5"
+@Field static final String APP_VERSION = "0.7.6"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -707,8 +707,8 @@ String fmt(Long ms) {
 
 def navRow(String current) {
     section {
-        [["activePage", "Active"], ["inactivePage", "Inactive"], ["editPage", "Add code"], ["schedulesPage", "Schedules"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
-            href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 2, params: (p[0] == "editPage" ? editLink("new") : [:]))
+        [["activePage", "Active"], ["inactivePage", "Inactive"], ["schedulesPage", "Schedules"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
+            href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 2, params: [:])
         }
     }
 }
@@ -830,7 +830,9 @@ boolean pinsShownOn(String page) {
 
 def showPinsButton(String page, boolean reveal) {
     section {
-        input "btnShowPins_${page}", "button", title: reveal ? "Hide PINs" : "Show PINs"
+        // Adding a code is an action on the Active list, so it sits here rather than in the tabs.
+        if (page == "activePage") href(name: "addCode", page: "editPage", params: editLink("new"), title: "+ Add code", description: "", width: 3)
+        input "btnShowPins_${page}", "button", title: reveal ? "Hide PINs" : "Show PINs", width: 2
     }
 }
 
@@ -1203,7 +1205,7 @@ def editPage(params = null) {
     String id = state.editingId ?: "new"
     Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
     dynamicPage(name: "editPage", title: existing ? "Edit ${htmlEscape(existing.name as String)}" : "Add a code") {
-        navRow("editPage")
+        navRow("activePage")
         String result = saveResultText(state.editErrors as List, state.editSaved == true, "The locks update within a minute.")
         if (result) section { paragraph result }
         section("Code") {
