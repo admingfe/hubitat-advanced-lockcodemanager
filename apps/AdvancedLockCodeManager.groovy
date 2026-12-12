@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.6.1"
+@Field static final String APP_VERSION = "0.6.3"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -606,6 +606,17 @@ String fmtTime(Long ms) {
     return Instant.ofEpochMilli(ms).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a"))
 }
 
+/**
+ * Colours each Active row: green when its PIN works now, darker grey when not. The hub draws an
+ * href as <button name="_action_href_<name>|<page>|<n>">, so a style rule can match it by name.
+ */
+String rowColorStyle(Map worksById) {
+    String css = worksById.collect { id, works ->
+        "button[name^='_action_href_edit_${id}|']{background-color:${works ? '#d9f2d9' : '#c8c8c8'} !important}"
+    }.join("")
+    return "<style>${css}</style>"
+}
+
 /** For a turned-on code: "works now", "works until 7:00 PM today", "works from 8:00 AM tomorrow". */
 String worksText(Map c, long t, ZoneId zone) {
     boolean now = isCodeActive(c, t, zone)
@@ -652,6 +663,22 @@ String codeLockStatus(Map c, def lock) {
     if (failedEntry(lid, slot)) return "<span style='color:#b00'>FAILED: the lock did not accept it, retrying hourly</span>"
     Map have = parseLockCodes(lock.currentValue("lockCodes") as String)[slot] as Map
     return have ? "on the lock" : "not on the lock yet"
+}
+
+/**
+ * Lock status only when it is not what the schedule wants: sending, waiting, failed, or the
+ * code missing (or still present) on a lock. Empty when all is as expected, to keep rows short.
+ */
+String lockIssueText(Map c, boolean shouldBeOn) {
+    List out = []
+    (c.lockIds ?: []).each { lid ->
+        def lock = lockById(lid as String)
+        if (!lock) { out << "lock ${lid} not found"; return }
+        String st = codeLockStatus(c, lock)
+        boolean normal = shouldBeOn ? st == "on the lock" : st == "not on the lock yet"
+        if (!normal) out << "${lock.displayName}: ${st == 'not on the lock yet' ? 'not on the lock' : (!shouldBeOn && st == 'on the lock' ? 'still on the lock' : st)}"
+    }
+    return out.join("; ")
 }
 
 String lockStatusText(Map c) {
@@ -705,10 +732,12 @@ def activePage(params = null) {
         List active = byName((state.codes ?: [:]).values().findAll { !isTurnedOff(it) })
         section {
             if (!active) paragraph "No active codes. Add one, or turn one on from Inactive."
+            if (active) paragraph rowColorStyle(active.collectEntries { [(it.id as String): isCodeActive(it, t, zone)] })
             active.each { Map c ->
-                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockStatusText(c)} - ${scheduleText(c)} - ${worksText(c, t, zone)} - PIN ${pinText(c, reveal)}")
-                input "btnOff_${c.id}", "button", title: "Turn off ${c.name}"
+                String issue = lockIssueText(c, isCodeActive(c, t, zone))
+                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "<b>${c.name}</b>", width: 10,
+                     description: "${scheduleText(c)} - ${worksText(c, t, zone)} - PIN ${pinText(c, reveal)} - slot ${c.slot}${issue ? '<br>' + issue : ''}")
+                input "btnOff_${c.id}", "button", title: "Turn off", width: 2
             }
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
@@ -786,9 +815,9 @@ def inactivePage(params = null) {
         section {
             if (!inactive) paragraph "No codes are turned off."
             inactive.each { Map c ->
-                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockNames(c)} - turned off - ${scheduleText(c)} when on - PIN ${pinText(c, reveal)}")
-                input "btnOn_${c.id}", "button", title: "Turn on ${c.name}"
+                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "<b>${c.name}</b>", width: 10,
+                     description: "turned off - ${scheduleText(c)} when on - PIN ${pinText(c, reveal)} - slot ${c.slot}")
+                input "btnOn_${c.id}", "button", title: "Turn on", width: 2
             }
         }
     }

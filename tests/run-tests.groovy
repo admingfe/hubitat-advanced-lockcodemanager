@@ -454,13 +454,13 @@ test("status reads 'works until 7:00 PM today', not 'until <date>'") { app ->
     app.persist()
     app.clock = MON(9, 0)
     app.rendered.clear(); app.activePage([:])
-    String day1 = app.rendered.find { it.startsWith("href:Day ") }
-    String alw = app.rendered.find { it.startsWith("href:Always ") }
+    String day1 = app.rendered.find { it.startsWith("href:<b>Day</b>") }
+    String alw = app.rendered.find { it.startsWith("href:<b>Always</b>") }
     assert day1.contains("works until 7:00 PM today") && !day1.contains("until Mon")
     assert !alw.contains("no end") && !alw.contains("until")
     app.clock = MON(20, 0)
     app.rendered.clear(); app.activePage([:])
-    assert app.rendered.find { it.startsWith("href:Day ") }.contains("works from 8:00 AM tomorrow")
+    assert app.rendered.find { it.startsWith("href:<b>Day</b>") }.contains("works from 8:00 AM tomorrow")
     assert app.whenText(MON(9, 0) + 3L * 86400000L, MON(9, 0)) == "Thu Jan 7, 9:00 AM"
     assert app.whenText(MON(19, 0), MON(9, 0)) == "7:00 PM today"
 }
@@ -478,12 +478,12 @@ test("Active means turned on, even outside its hours; Inactive means turned off"
     app.persist()
     app.clock = MON(20, 0)
     app.rendered.clear(); app.activePage([:])
-    assert app.rendered.any { it.startsWith("href:Day ") }
-    assert !app.rendered.any { it.startsWith("href:Off ") || it.startsWith("href:Legacy ") }
+    assert app.rendered.any { it.startsWith("href:<b>Day</b>") }
+    assert !app.rendered.any { it.startsWith("href:<b>Off</b>") || it.startsWith("href:<b>Legacy</b>") }
     app.rendered.clear(); app.inactivePage([:])
-    assert !app.rendered.any { it.startsWith("href:Day ") }
-    assert app.rendered.find { it.startsWith("href:Off ") }.contains("turned off")
-    assert app.rendered.any { it.startsWith("href:Legacy ") }
+    assert !app.rendered.any { it.startsWith("href:<b>Day</b>") }
+    assert app.rendered.find { it.startsWith("href:<b>Off</b>") }.contains("turned off")
+    assert app.rendered.any { it.startsWith("href:<b>Legacy</b>") }
     assert app.rendered.contains("input:btnOn_o")
     // a turned-off code never works, even inside its hours
     app.clock = MON(9, 0)
@@ -536,6 +536,28 @@ test("Turn off on the Active page moves a code to Inactive and off the lock") { 
     assert app.rendered.contains("input:btnOn_a")
     app.appButtonHandler("btnOn_a"); app.tick(); app.persist()
     assert lock.slots["100"]?.code == "4321"
+}
+
+test("rows stay short: lock status shows only when it is not as expected") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(7, 0)
+    app.rendered.clear(); app.activePage([:])
+    String row = app.rendered.find { it.startsWith("href:<b>Cleaner</b>") }
+    assert row.contains("works from") && !row.contains("Front Door")      // off hours, off the lock: normal
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    assert lock.slots["100"]
+    app.rendered.clear(); app.activePage([:])
+    assert !app.rendered.find { it.startsWith("href:<b>Cleaner</b>") }.contains("Front Door")
+}
+
+test("Active rows are green when the PIN works now, darker grey when not") { app ->
+    setup(app)
+    app.clock = MON(7, 0)
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("_action_href_edit_a|") && it.contains("#c8c8c8") }
+    app.clock = MON(9, 0)
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("_action_href_edit_a|") && it.contains("#d9f2d9") }
 }
 
 test("every page renders") { app ->
@@ -633,7 +655,8 @@ test("a command stuck without a timer is un-stuck by the 15-minute check, owner 
     assert app.state.log.any { it.msg.contains("after earlier failures") }
     assert app.logs.count { it.startsWith("NOTIFY") } == 1
     app.rendered.clear(); app.activePage([:])
-    assert app.rendered.any { it.contains("Front Door: on the lock") }
+    assert app.rendered.any { it.startsWith("href:<b>Cleaner</b>") && it.contains("works") }
+    assert !app.rendered.any { it.contains("FAILED") || it.contains("not on the lock") }
 }
 
 test("Active page says whether each code is really on the lock") { app ->
@@ -938,7 +961,7 @@ test("Active and Inactive lists are alphabetical, ignoring capitals") { app ->
     ["zed", "Bob", "amy"].eachWithIndex { n, i -> app.state.codes["k" + i] = [id: "k" + i, name: n, slot: 100 + i, lockIds: ["1"], mode: "always", pin: app.encrypt("50" + i + "1")] }
     ["Yan", "carl", "Ann"].eachWithIndex { n, i -> app.state.codes["d" + i] = [id: "d" + i, name: n, slot: 110 + i, lockIds: ["1"], mode: "disabled", pin: app.encrypt("60" + i + "1")] }
     app.persist()
-    def order = { List names -> app.rendered.findAll { it.startsWith("href:") }.collect { r -> names.find { r.startsWith("href:" + it + " ") } }.findAll { it } }
+    def order = { List names -> app.rendered.findAll { it.startsWith("href:") }.collect { r -> names.find { r.startsWith("href:<b>" + it + "</b>") } }.findAll { it } }
     app.rendered.clear(); app.activePage([:])
     assert order(["zed", "Bob", "amy"]) == ["amy", "Bob", "zed"]
     app.rendered.clear(); app.inactivePage([:])
