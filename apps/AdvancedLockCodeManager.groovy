@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.4.1"
+@Field static final String APP_VERSION = "0.4.2"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -801,7 +801,7 @@ def loadIntoEditor(String id) {
     Map c = id == "new" ? null : (state.codes ?: [:])[id] as Map
     if (!c) {
         state.editingId = "new"
-        app.updateSetting("e_mode", [type: "enum", value: "scheduled"])
+        app.updateSetting("e_mode", [type: "enum", value: "always"])
         app.updateSetting("e_notifyOnUse", [type: "bool", value: false])
         app.updateSetting("e_winCount", [type: "number", value: 1])
         List locks = (settings.locks ?: []) as List
@@ -893,7 +893,7 @@ List codeFromEditor() {
         pin      : existing?.pin,
         slot     : existing?.slot,
         lockIds  : ((settings.e_locks ?: []) as List).collect { it as String },
-        mode     : settings.e_mode ?: "scheduled",
+        mode     : settings.e_mode ?: "always",
         notifyOnUse: settings.e_notifyOnUse == true,
         startDate: settings.e_startDate ?: null,
         endDate  : settings.e_endDate ?: null,

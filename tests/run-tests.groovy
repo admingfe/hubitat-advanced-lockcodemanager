@@ -696,6 +696,12 @@ test("editing a code's name and PIN saves even if the hub draws another page in 
     assert app.settings.e_name == "Cleaner Ann"
 }
 
+test("a new code starts as Always on") { app ->
+    setup(app)
+    app.editPage([id: "new"])
+    assert app.settings.e_mode == "always"
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".
