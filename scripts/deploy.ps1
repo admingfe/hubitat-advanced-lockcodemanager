@@ -77,3 +77,20 @@ if ($result.status -ne "success") {
     exit 1
 }
 Write-Host "Deployed. Hub version is now $($result.version)." -ForegroundColor Green
+
+# Smoke test: render the read-only pages of every installed copy of the app on the hub.
+# (editPage is skipped: opening it loads a code into the editor.)
+$types = Invoke-RestMethod -WebSession $session -Uri "$base/hub2/userAppTypes" -TimeoutSec 20
+$instances = @(($types | Where-Object { $_.id -eq $id }).usedBy)
+$bad = 0
+foreach ($inst in $instances) {
+    foreach ($page in @("activePage", "inactivePage", "logPage", "settingsPage")) {
+        $raw = (Invoke-WebRequest -UseBasicParsing -WebSession $session -Uri "$base/installedapp/configure/json/$($inst.id)/$page" -TimeoutSec 30).Content
+        if ($raw -match 'Unexpected Error|No signature of method|"error"\s*:\s*"[^"]') {
+            Write-Host "Page $page of app $($inst.id) fails to render on the hub." -ForegroundColor Red
+            $bad++
+        }
+    }
+}
+if ($bad) { exit 1 }
+Write-Host "Pages render on the hub for $($instances.Count) installed app(s)." -ForegroundColor Green

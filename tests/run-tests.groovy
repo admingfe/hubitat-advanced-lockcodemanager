@@ -405,6 +405,14 @@ test("every page renders") { app ->
     assert app.rendered.findAll { it.startsWith("page:") }.size() == 5
 }
 
+test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
+    // Hubitat calls the page method with the href's params (an empty map for plain links).
+    // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".
+    setup(app)
+    app.clock = MON(9, 0)
+    ["activePage", "inactivePage", "logPage", "settingsPage", "editPage"].each { app."$it"([:]) }
+}
+
 // ------------------------------------------------------------------------------------
 
 failures.each { println it }

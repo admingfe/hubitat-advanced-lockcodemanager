@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.1.0"
+@Field static final String APP_VERSION = "0.1.1"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int MAX_LOG = 100
@@ -467,7 +467,7 @@ String scheduleText(Map c) {
     }.join("; ")
 }
 
-def activePage() {
+def activePage(params = null) {
     if (!settings.locks) return settingsPage()
     dynamicPage(name: "activePage", title: "Lock codes: active now", install: true, uninstall: true) {
         navRow("activePage")
@@ -488,7 +488,7 @@ def activePage() {
     }
 }
 
-def inactivePage() {
+def inactivePage(params = null) {
     dynamicPage(name: "inactivePage", title: "Lock codes: not active now") {
         navRow("inactivePage")
         long t = now()
@@ -510,7 +510,7 @@ def inactivePage() {
     }
 }
 
-def logPage() {
+def logPage(params = null) {
     dynamicPage(name: "logPage", title: "Recent lock code events") {
         navRow("logPage")
         section {
@@ -521,7 +521,7 @@ def logPage() {
     }
 }
 
-def settingsPage() {
+def settingsPage(params = null) {
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
         navRow("settingsPage")
         section("Locks") {
@@ -591,7 +591,7 @@ def loadIntoEditor(String id) {
     }
 }
 
-def editPage(params) {
+def editPage(params = null) {
     if (params?.id) loadIntoEditor(params.id as String)
     String id = state.editingId ?: "new"
     Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map

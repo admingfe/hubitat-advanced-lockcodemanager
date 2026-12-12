@@ -50,6 +50,7 @@ Add a test for every bug before fixing it.
 | `GET /app/ajax/code?id=N` | Read the current version number. |
 | `POST /app/ajax/update` (id, version, source) | Replace the code. The hub compiles it and returns `status` and the new `version`, or an error message if it does not compile. |
 | `POST /app/save` | Create the app code the first time. |
+| `GET /installedapp/configure/json/<appId>/<page>` | After each deploy, render the read-only pages of every installed copy; the deploy fails if one errors. |
 
 It talks plain HTTP: the hub has no trusted certificate, and the traffic stays on the local network.
 
