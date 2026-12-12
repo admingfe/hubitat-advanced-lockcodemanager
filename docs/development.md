@@ -3,17 +3,18 @@
 ## Set up a machine
 
 ```powershell
-git clone https://admingfe@github.com/admingfe/hubitat-advanced-lockcodemanager.git C:\github_repos\gfe\hubitat-advanced-lockcodemanager
+gh auth login   # once per machine, as admingfe; then: gh auth switch -u jonathan-c213
+gh repo clone admingfe/hubitat-advanced-lockcodemanager C:\github_repos\gfe\hubitat-advanced-lockcodemanager
 cd C:\github_repos\gfe\hubitat-advanced-lockcodemanager
 powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
 ```
 
-The `admingfe@` in the URL makes git use the admingfe GitHub account for this repo only (run `gh auth login` for admingfe once per machine).
+The repo belongs to the `admingfe` GitHub account. Keep `jonathan-c213` as the active gh account; bootstrap gives this repo its own git credential helper that uses admingfe's gh token, so nothing else on the machine changes. If the clone itself fails, run `gh auth switch -u admingfe`, clone, then switch back.
 
 `bootstrap.ps1` is safe to run again at any time. It:
 
 1. Installs Java 11 (Eclipse Temurin) and Groovy 2.5 with winget if they are missing. Groovy 2.5 is the closest current release to the Groovy 2.4 the hub runs, so code that passes here does not use newer syntax the hub would reject.
-2. Points git at `scripts/git-hooks`, whose pre-commit hook runs the tests.
+2. Points git at `scripts/git-hooks`, whose pre-commit hook runs the tests, and sets this repo to push as admingfe.
 3. Links Claude Code's project memory to `.claude-memory/` and installs the shared dev-practices.
 4. Checks for `local.env` (only needed if hub login is turned on).
 

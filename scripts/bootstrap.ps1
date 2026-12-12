@@ -31,6 +31,15 @@ try {
     git config core.hooksPath scripts/git-hooks
     if ((git config core.hooksPath) -ne "scripts/git-hooks") { Write-Host "core.hooksPath did not stick." -ForegroundColor Red; exit 1 }
     Write-Host "pre-commit hook active"
+    # Push as admingfe from this repo only; jonathan-c213 stays the active gh account elsewhere.
+    # The empty value resets the global gh helper for this repo. '""' is how Windows PowerShell 5.1
+    # passes an empty argument to a native program; a bare "" is silently dropped.
+    $helper = "!sh " + ((Join-Path $repoRoot "scripts\git-credential-admingfe.sh") -replace '\\', '/')
+    git config --local --unset-all credential.https://github.com.helper 2>$null
+    git config --local credential.https://github.com.helper '""'
+    git config --local --add credential.https://github.com.helper $helper
+    if (-not (gh auth token -u admingfe 2>$null)) { Write-Host "WARNING: gh has no admingfe login. Run: gh auth login (as admingfe), then gh auth switch -u jonathan-c213" -ForegroundColor Yellow }
+    else { Write-Host "git: this repo pushes as admingfe" }
 
     Write-Host "[3/4] Claude Code project memory..." -ForegroundColor Cyan
     $repoMemory = Join-Path $repoRoot ".claude-memory"
