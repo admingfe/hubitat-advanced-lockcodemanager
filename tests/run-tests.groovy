@@ -513,6 +513,24 @@ test("the nightly full read of the lock is off unless chosen") { app ->
     assert app.scheduled.any { it.handler == "refreshLockCodes" }
 }
 
+test("Retry now (or Done) re-sends a failed code at once instead of waiting an hour") { app ->
+    FakeLock lock = setup(app, [autoRespond: false])
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    3.times { lock.fire("failed") }
+    assert app.state.failed["1"]["100"]
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.contains("input:btnRetry")
+    lock.autoRespond = true
+    app.clock = MON(9, 5)
+    app.appButtonHandler("btnRetry"); app.persist()
+    assert lock.slots["100"]?.code == "4321"
+    assert !app.state.failed["1"]?.get("100")
+    // Done on the app page (updated) also clears failures.
+    app.state.failed = ["1": ["100": [t: MON(9, 5), op: "set", codeId: "a"]]]
+    app.updated(); app.persist()
+    assert app.state.failed["1"] == [:] || app.state.failed["1"] == null
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".

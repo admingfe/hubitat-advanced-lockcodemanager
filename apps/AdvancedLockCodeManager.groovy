@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.2.2"
+@Field static final String APP_VERSION = "0.2.3"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -214,6 +214,7 @@ List validateCode(Map code, String pinPlain, Map codes, Map lockCodeLength, Map 
 def installed() { initialize() }
 
 def updated() {
+    state.failed = [:]   // pressing Done means "try everything again now"
     unsubscribe()
     unschedule()
     initialize()
@@ -536,6 +537,10 @@ def activePage(params = null) {
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
         if (pending) section { paragraph "${pending.size()} lock command(s) waiting to be confirmed." }
+        if ((state.failed ?: [:]).values().any { it }) section {
+            paragraph "<span style='color:#b00'>The lock did not accept some changes. The app retries every ${RETRY_AFTER_FAIL_MIN} minutes.</span>"
+            input "btnRetry", "button", title: "Retry now"
+        }
         otherCodesSection()
     }
 }
@@ -814,6 +819,7 @@ def deleteFromEditor() {
 
 def appButtonHandler(String btn) {
     if (btn == "btnShowPin") state.revealPinId = state.revealPinId == state.editingId ? null : state.editingId
+    else if (btn == "btnRetry") { state.failed = [:]; sync("retry now") }
     else if (btn == "btnShowOthers") state.revealOthers = !(state.revealOthers == true)
     else if (btn == "btnSave") saveFromEditor()
     else if (btn == "btnDelete") deleteFromEditor()
