@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.5.2"
+@Field static final String APP_VERSION = "0.6.0"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -72,8 +72,17 @@ boolean windowOpen(Map w, int dow, int prevDow, int minute) {
     return (days.contains(dow) && minute >= s) || (days.contains(prevDow) && minute < e)
 }
 
+/**
+ * Turned off by hand. These codes are on the Inactive page and never on the lock. Codes saved
+ * before 0.6.0 used mode "disabled" for this.
+ */
+boolean isTurnedOff(Map code) {
+    return code?.enabled == false || code?.mode == "disabled"
+}
+
+/** True when the PIN should work at ms: turned on, within its dates, and inside its hours. */
 boolean isCodeActive(Map code, long ms, ZoneId zone) {
-    if (!code || code.mode == "disabled") return false
+    if (!code || isTurnedOff(code)) return false
     ZonedDateTime t = Instant.ofEpochMilli(ms).atZone(zone)
     LocalDate d = t.toLocalDate()
     if (code.startDate && d.isBefore(LocalDate.parse(code.startDate as String))) return false
@@ -96,7 +105,7 @@ List codeWindows(Map code) {
 
 /** Every instant after ms at which this code could open or close, within the horizon. */
 List boundaries(Map code, long ms, ZoneId zone) {
-    if (!code || code.mode == "disabled") return []
+    if (!code || isTurnedOff(code)) return []
     if (code.mode == "always" && !code.startDate && !code.endDate) return []
     LocalDate today = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
     TreeSet out = new TreeSet()
@@ -210,7 +219,7 @@ List validateCode(Map code, String pinPlain, Map codes, Map lockCodeLength, Map 
             if (((foreignPins ?: [:])[lid as String] ?: []).contains(pin)) errs << "That PIN is already on the lock as a code this app does not manage."
         }
         (codes ?: [:]).values().each { Map other ->
-            if (other.id == code.id || other.mode == "disabled") return
+            if (other.id == code.id || isTurnedOff(other)) return
             boolean sharesLock = (other.lockIds ?: []).any { (code.lockIds ?: []).contains(it) }
             if (sharesLock && decrypt(other.pin as String) == pin) errs << "Another code (${other.name}) already uses this PIN on the same lock."
         }
@@ -597,13 +606,22 @@ String fmtTime(Long ms) {
     return Instant.ofEpochMilli(ms).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a"))
 }
 
-/** "at 7:00 PM today", "at 8:00 AM tomorrow", or "Thu Jan 7, 9:00 AM". */
+/** For a turned-on code: "works now", "works until 7:00 PM today", "works from 8:00 AM tomorrow". */
+String worksText(Map c, long t, ZoneId zone) {
+    boolean now = isCodeActive(c, t, zone)
+    Long nc = nextChange(c, t, zone)
+    if (now) return nc ? "works until ${whenText(nc, t)}" : "works now"
+    if (c.endDate && Instant.ofEpochMilli(t).atZone(zone).toLocalDate().isAfter(LocalDate.parse(c.endDate as String))) return "ended ${c.endDate}"
+    return nc ? "works from ${whenText(nc, t)}" : "does not work in the next week"
+}
+
+/** "7:00 PM today", "8:00 AM tomorrow", or "Thu Jan 7, 9:00 AM". */
 String whenText(Long ms, Long nowMs) {
     ZoneId z = hubZone()
     LocalDate d = Instant.ofEpochMilli(ms).atZone(z).toLocalDate()
     LocalDate today = Instant.ofEpochMilli(nowMs).atZone(z).toLocalDate()
-    if (d == today) return "at ${fmtTime(ms)} today"
-    if (d == today.plusDays(1)) return "at ${fmtTime(ms)} tomorrow"
+    if (d == today) return "${fmtTime(ms)} today"
+    if (d == today.plusDays(1)) return "${fmtTime(ms)} tomorrow"
     return fmt(ms)
 }
 
@@ -679,19 +697,17 @@ List byName(Collection codes) {
 def activePage(params = null) {
     if (!settings.locks) return settingsPage()
     boolean reveal = pinsShownOn("activePage")
-    dynamicPage(name: "activePage", title: "Lock codes: active now", install: true, uninstall: true) {
+    dynamicPage(name: "activePage", title: "Active codes", install: true, uninstall: true) {
         navRow("activePage")
         showPinsButton("activePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
-        List active = byName((state.codes ?: [:]).values().findAll { isCodeActive(it, t, zone) })
+        List active = byName((state.codes ?: [:]).values().findAll { !isTurnedOff(it) })
         section {
-            if (!active) paragraph "No codes are active right now."
+            if (!active) paragraph "No active codes. Add one, or turn one on from Inactive."
             active.each { Map c ->
-                Long nc = nextChange(c, t, zone)
-                String off = nc ? " - off ${whenText(nc, t)}" : ""
                 href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockStatusText(c)} - ${scheduleText(c)}${off} - PIN ${pinText(c, reveal)}")
+                     description: "${lockStatusText(c)} - ${scheduleText(c)} - ${worksText(c, t, zone)} - PIN ${pinText(c, reveal)}")
             }
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
@@ -760,23 +776,18 @@ def otherCodesSection(boolean reveal) {
 
 def inactivePage(params = null) {
     boolean reveal = pinsShownOn("inactivePage")
-    dynamicPage(name: "inactivePage", title: "Lock codes: not active now") {
+    dynamicPage(name: "inactivePage", title: "Inactive codes (turned off)") {
         navRow("inactivePage")
         showPinsButton("inactivePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
-        List inactive = byName((state.codes ?: [:]).values().findAll { !isCodeActive(it, t, zone) })
+        List inactive = byName((state.codes ?: [:]).values().findAll { isTurnedOff(it) })
         section {
-            if (!inactive) paragraph "Every code is active right now."
+            if (!inactive) paragraph "No codes are turned off."
             inactive.each { Map c ->
-                String when
-                if (c.mode == "disabled") when = "disabled"
-                else {
-                    Long nc = nextChange(c, t, zone)
-                    when = nc ? "on ${whenText(nc, t)}" : "not within the next week"
-                }
                 href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockNames(c)} - ${scheduleText(c)} - ${when} - PIN ${pinText(c, reveal)}")
+                     description: "${lockNames(c)} - turned off - ${scheduleText(c)} when on - PIN ${pinText(c, reveal)}")
+                input "btnOn_${c.id}", "button", title: "Turn on ${c.name}"
             }
         }
     }
@@ -940,7 +951,7 @@ def settingsPage(params = null) {
 // ----- Add / Edit -----
 
 List editKeys() {
-    List k = ["e_name", "e_pin", "e_locks", "e_mode", "e_startDate", "e_endDate", "e_winCount", "e_notifyOnUse"]
+    List k = ["e_name", "e_pin", "e_locks", "e_mode", "e_startDate", "e_endDate", "e_winCount", "e_notifyOnUse", "e_enabled"]
     (0..<MAX_WINDOWS).each { i -> k += ["e_w${i}_days", "e_w${i}_start", "e_w${i}_end"] }
     return k
 }
@@ -973,6 +984,7 @@ def loadIntoEditor(String id) {
         state.editingId = "new"
         app.updateSetting("e_mode", [type: "enum", value: "always"])
         app.updateSetting("e_notifyOnUse", [type: "bool", value: false])
+        app.updateSetting("e_enabled", [type: "bool", value: true])
         app.updateSetting("e_winCount", [type: "number", value: 1])
         List locks = (settings.locks ?: []) as List
         if (locks.size() == 1) app.updateSetting("e_locks", [type: "enum", value: [locks[0].id as String]])
@@ -982,6 +994,7 @@ def loadIntoEditor(String id) {
     app.updateSetting("e_locks", [type: "enum", value: c.lockIds])
     app.updateSetting("e_mode", [type: "enum", value: whenValue(c)])
     app.updateSetting("e_notifyOnUse", [type: "bool", value: c.notifyOnUse == true])
+    app.updateSetting("e_enabled", [type: "bool", value: !isTurnedOff(c)])
     if (c.startDate) app.updateSetting("e_startDate", [type: "date", value: c.startDate])
     if (c.endDate) app.updateSetting("e_endDate", [type: "date", value: c.endDate])
     List ws = (c.windows ?: []) as List
@@ -1030,6 +1043,7 @@ def editPage(params = null) {
         }
         section("When") {
             input "e_mode", "enum", title: "When", options: whenOptions(), required: false, submitOnChange: true
+            input "e_enabled", "bool", title: "Turned on (off moves it to Inactive and takes it off the lock)", defaultValue: true
             input "e_notifyOnUse", "bool", title: "Notify me when this code is used (at most once every ${USE_NOTIFY_GAP_MIN} minutes)", defaultValue: false
             input "e_startDate", "date", title: "Start date (optional)", required: false
             input "e_endDate", "date", title: "End date (optional)", required: false
@@ -1061,11 +1075,11 @@ Map whenOptions() {
         o["s:" + sch.id] = "${sch.name} (${windowsText(sch.windows as List)})"
     }
     o["custom"] = "Custom hours for this code"
-    o["disabled"] = "Disabled"
     return o
 }
 
 String whenValue(Map c) {
+    if (c.mode == "disabled") return "always"
     if (c.mode == "scheduled") return c.scheduleId ? "s:" + c.scheduleId : "custom"
     return c.mode as String
 }
@@ -1102,6 +1116,7 @@ List codeFromEditor() {
         mode     : modeFromWhen(settings.e_mode as String),
         scheduleId: (settings.e_mode as String)?.startsWith("s:") ? (settings.e_mode as String).substring(2) : null,
         notifyOnUse: settings.e_notifyOnUse == true,
+        enabled  : settings.e_enabled != false,
         startDate: settings.e_startDate ?: null,
         endDate  : settings.e_endDate ?: null,
         windows  : []
@@ -1158,6 +1173,17 @@ def saveFromEditor() {
     sync("code saved")
 }
 
+def turnOn(String id) {
+    Map codes = state.codes ?: [:]
+    Map c = codes[id] as Map
+    if (!c) return
+    c.enabled = true
+    if (c.mode == "disabled") c.mode = "always"
+    state.codes = codes
+    addLog("app", "Turned on ${c.name} (${scheduleText(c)})")
+    sync("code turned on")
+}
+
 def deleteFromEditor() {
     String id = state.editingId
     Map codes = state.codes ?: [:]
@@ -1194,6 +1220,7 @@ def appButtonHandler(String btn) {
         String page = btn.substring("btnShowPins_".length())
         state.revealPage = state.revealPage == page ? null : page
     }
+    else if (btn.startsWith("btnOn_")) turnOn(btn.substring("btnOn_".length()))
     else if (btn == "btnSave") requestSave("code")
     else if (btn == "btnDelete") deleteFromEditor()
     else if (btn == "btnSchedSave") requestSave("schedule")

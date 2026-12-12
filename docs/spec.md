@@ -95,3 +95,4 @@ These came out of the spec review and are built into version 1.
 3. **Daily lock check** at 03:15. On Dec 11 the lock stopped accepting code changes without any error until its batteries were pulled. The check proves each lock still takes a change and notifies the owner if not. The last slot of the reserved range is kept for it.
 4. **Shared schedules.** Most codes are Always on or daytime (friends, contractors, cleaners). A Schedules page holds named schedules; a code picks one in its When dropdown, and changing the schedule updates every code on it. A code can still have custom hours. New codes default to Always on.
 5. **A to Z lists.** Active and Inactive list codes by name.
+6. **Active means turned on, Inactive means turned off by hand.** A code outside its hours is still Active; its line says when the PIN works. A guest who is not visiting for a while is turned off, which moves them to Inactive and keeps their schedule for when they are turned back on.

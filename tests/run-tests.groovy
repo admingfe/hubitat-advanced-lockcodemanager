@@ -443,7 +443,7 @@ test("schedule Save also waits for the typed values") { app ->
     assert app.state.schedules.values()*.name.contains("Weekdays")
 }
 
-test("status reads 'off at 7:00 PM today', not 'until <date>'") { app ->
+test("status reads 'works until 7:00 PM today', not 'until <date>'") { app ->
     // 2026-12-11: "Daytime - until Fri Dec 11, 7:00 PM" read like an end date for the code.
     setup(app)
     app.state.codes = [:]
@@ -456,12 +456,69 @@ test("status reads 'off at 7:00 PM today', not 'until <date>'") { app ->
     app.rendered.clear(); app.activePage([:])
     String day1 = app.rendered.find { it.startsWith("href:Day ") }
     String alw = app.rendered.find { it.startsWith("href:Always ") }
-    assert day1.contains("off at 7:00 PM today") && !day1.contains("until")
+    assert day1.contains("works until 7:00 PM today") && !day1.contains("until Mon")
     assert !alw.contains("no end") && !alw.contains("until")
     app.clock = MON(20, 0)
-    app.rendered.clear(); app.inactivePage([:])
-    assert app.rendered.find { it.startsWith("href:Day ") }.contains("on at 8:00 AM tomorrow")
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.find { it.startsWith("href:Day ") }.contains("works from 8:00 AM tomorrow")
     assert app.whenText(MON(9, 0) + 3L * 86400000L, MON(9, 0)) == "Thu Jan 7, 9:00 AM"
+    assert app.whenText(MON(19, 0), MON(9, 0)) == "7:00 PM today"
+}
+
+test("Active means turned on, even outside its hours; Inactive means turned off") { app ->
+    // 2026-12-11 product rule: a Daytime code at 8 PM is still Active (its PIN just does not
+    // work right now). Inactive is only for codes someone turned off.
+    setup(app)
+    app.state.codes = [:]
+    app.initialize()
+    String day = app.state.schedules.keySet().first()
+    app.state.codes.d = [id: "d", name: "Day", slot: 100, lockIds: ["1"], mode: "scheduled", scheduleId: day, windows: [], pin: app.encrypt("5551")]
+    app.state.codes.o = [id: "o", name: "Off", slot: 101, lockIds: ["1"], mode: "scheduled", scheduleId: day, enabled: false, windows: [], pin: app.encrypt("5552")]
+    app.state.codes.l = [id: "l", name: "Legacy", slot: 102, lockIds: ["1"], mode: "disabled", windows: [], pin: app.encrypt("5553")]
+    app.persist()
+    app.clock = MON(20, 0)
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.startsWith("href:Day ") }
+    assert !app.rendered.any { it.startsWith("href:Off ") || it.startsWith("href:Legacy ") }
+    app.rendered.clear(); app.inactivePage([:])
+    assert !app.rendered.any { it.startsWith("href:Day ") }
+    assert app.rendered.find { it.startsWith("href:Off ") }.contains("turned off")
+    assert app.rendered.any { it.startsWith("href:Legacy ") }
+    assert app.rendered.contains("input:btnOn_o")
+    // a turned-off code never works, even inside its hours
+    app.clock = MON(9, 0)
+    assert !app.isCodeActive(app.state.codes.o, app.clock, LA)
+}
+
+test("Turn on brings a code back on its old schedule") { app ->
+    setup(app)
+    app.state.codes = [:]
+    app.initialize()
+    String day = app.state.schedules.keySet().first()
+    app.state.codes.o = [id: "o", name: "Off", slot: 101, lockIds: ["1"], mode: "scheduled", scheduleId: day, enabled: false, windows: [], pin: app.encrypt("5552")]
+    app.state.codes.l = [id: "l", name: "Legacy", slot: 102, lockIds: ["1"], mode: "disabled", windows: [], pin: app.encrypt("5553")]
+    app.persist()
+    app.appButtonHandler("btnOn_o"); app.appButtonHandler("btnOn_l"); app.persist()
+    assert app.state.codes.o.enabled == true && app.state.codes.o.scheduleId == day
+    assert app.state.codes.l.enabled == true && app.state.codes.l.mode == "always"
+    assert app.state.log.any { it.msg?.contains("Turned on Off") }
+}
+
+test("the editor has an on/off switch and When no longer offers Disabled") { app ->
+    setup(app)
+    app.state.codes = [:]
+    app.initialize()
+    String day = app.state.schedules.keySet().first()
+    app.state.codes.l = [id: "l", name: "Legacy", slot: 102, lockIds: ["1"], mode: "disabled", windows: [], pin: app.encrypt("5553")]
+    app.persist()
+    assert !app.whenOptions().containsKey("disabled")
+    app.editPage([id: "l", n: "1"])
+    assert app.settings.e_enabled == false && app.settings.e_mode == "always"
+    app.settings.e_mode = "s:" + day
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
+    assert app.state.codes.l.enabled == false && app.state.codes.l.scheduleId == day
+    app.editPage([id: "new", n: "2"])
+    assert app.settings.e_enabled == true
 }
 
 test("every page renders") { app ->
@@ -507,7 +564,7 @@ test("Show PIN reveals a code's PIN on its edit page until you leave the page") 
     app.rendered.clear()
     app.editPage([id: "a"])                       // the hub's re-render after the button
     assert app.rendered.any { it.contains("4321") }
-    app.inactivePage([:])                         // Cleaner is outside its window at 07:00
+    app.activePage([:])                           // Cleaner is turned on (outside its hours at 07:00)
     app.rendered.clear()
     app.editPage(app.hrefParams["edit_a"])
     assert !app.rendered.any { it.contains("4321") }
@@ -676,7 +733,7 @@ test("notify on use round-trips through the editor") { app ->
     app.settings.e_notifyOnUse = true
     app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
     assert app.state.codes.a.notifyOnUse == true
-    app.inactivePage([:]); assert app.hrefParams["edit_a"]; app.editPage(app.hrefParams["edit_a"])
+    app.activePage([:]); assert app.hrefParams["edit_a"]; app.editPage(app.hrefParams["edit_a"])
     assert app.settings.e_notifyOnUse == true
 }
 
