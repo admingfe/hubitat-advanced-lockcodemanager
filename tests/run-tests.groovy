@@ -452,7 +452,7 @@ test("Active page lists other codes on the lock, PINs hidden until Show PINs") {
     lock.slots["7"] = [code: "8080", name: "Old guest"]
     app.clock = MON(9, 0)
     app.activePage([:])
-    assert app.rendered.any { it.contains("Old guest") && it.contains("slot 7") }
+    assert app.rendered.any { it.contains("<td>Old guest</td><td>****</td><td>7</td>") }
     assert !app.rendered.any { it.contains("8080") || it.contains("7777") }
     app.appButtonHandler("btnShowPins_activePage")
     app.rendered.clear()
@@ -502,7 +502,7 @@ test("Active page says whether each code is really on the lock") { app ->
     assert app.rendered.any { it.contains("Cleaner") && it.contains("sending (try 1 of 3)") }
     lock.slots["7"] = [code: "8080", name: "Old guest"]
     app.rendered.clear(); app.activePage([:])
-    assert app.rendered.any { it.contains("Old guest") && it.contains("active") }
+    assert app.rendered.any { it.contains("<th>Name</th><th>PIN</th><th>Slot</th>") && it.contains("<td>Old guest</td>") }
 }
 
 test("the nightly full read of the lock is off unless chosen") { app ->
@@ -550,6 +550,32 @@ test("Show PINs on Active and Inactive reveals the app's own codes for guest loo
     app.rendered.clear(); app.activePage([:])
     assert !app.rendered.any { it.contains("4321") }
     assert !app.logs.any { it.contains("4321") || it.contains("1357") }
+}
+
+test("other codes are a Name | PIN | Slot table sorted by name, names escaped") { app ->
+    FakeLock lock = setup(app)
+    lock.slots["7"] = [code: "8080", name: "zoe"]
+    lock.slots["8"] = [code: "8181", name: "Abby <dog walker>"]
+    app.clock = MON(7, 0)
+    app.appButtonHandler("btnShowPins_activePage")
+    app.rendered.clear(); app.activePage([:])
+    String table = app.rendered.find { it.contains("<table") }
+    assert table
+    int a = table.indexOf("Abby"), m = table.indexOf("Master"), z = table.indexOf("zoe")
+    assert a >= 0 && a < m && m < z                   // case-insensitive alphabetical
+    assert table.contains("<td>Abby &lt;dog walker&gt;</td><td>8181</td><td>8</td>")
+    assert !table.contains(" active")
+}
+
+test("a new code starts with the lock selected when the app has only one lock") { app ->
+    setup(app)
+    app.editPage([id: "new"])
+    assert app.settings.e_locks == ["1"]
+    // With two locks, the user chooses.
+    app.settings.locks << new FakeLock(id: "2", displayName: "Back Door", app: app)
+    app.activePage([:])
+    app.editPage([id: "new"])
+    assert !app.settings.e_locks
 }
 
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->

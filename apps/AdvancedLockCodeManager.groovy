@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.3.0"
+@Field static final String APP_VERSION = "0.3.2"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -562,6 +562,10 @@ def showPinsButton(String page, boolean reveal) {
     }
 }
 
+String htmlEscape(String v) {
+    return (v ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
 String pinText(Map c, boolean reveal) {
     return reveal ? (decrypt(c.pin as String) ?: "?") : "****"
 }
@@ -573,12 +577,16 @@ def otherCodesSection(boolean reveal) {
         (settings.locks ?: []).each { lock ->
             Set mine = ownedSlots(lock.id as String)
             Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
-            List rows = current.findAll { k, v -> !mine.contains(k as int) }.sort { it.key as int }.collect { k, v ->
-                "${v?.name ?: '(no name)'} - slot ${k} - active - PIN ${reveal ? (v?.code ?: '?') : '****'}"
-            }
+            List rows = current.findAll { k, v -> !mine.contains(k as int) }
+                .collect { k, v -> [name: (v?.name ?: "(no name)") as String, pin: (v?.code ?: "?") as String, slot: k as int] }
+                .sort { x, y -> x.name.toLowerCase() <=> y.name.toLowerCase() ?: x.slot <=> y.slot }
             if (rows) {
                 any = true
-                paragraph "<b>${lock.displayName}</b><br>" + rows.join("<br>")
+                paragraph "<style>.alcm{border-collapse:collapse}.alcm th,.alcm td{padding:2px 24px 2px 0;text-align:left}</style>" +
+                    "<b>${htmlEscape(lock.displayName as String)}</b>" +
+                    "<table class='alcm'><tr><th>Name</th><th>PIN</th><th>Slot</th></tr>" +
+                    rows.collect { r -> "<tr><td>${htmlEscape(r.name)}</td><td>${reveal ? htmlEscape(r.pin) : '****'}</td><td>${r.slot}</td></tr>" }.join("") +
+                    "</table>"
             }
         }
         if (!any) paragraph "None."
@@ -681,6 +689,8 @@ def loadIntoEditor(String id) {
         state.editingId = "new"
         app.updateSetting("e_mode", [type: "enum", value: "scheduled"])
         app.updateSetting("e_winCount", [type: "number", value: 1])
+        List locks = (settings.locks ?: []) as List
+        if (locks.size() == 1) app.updateSetting("e_locks", [type: "enum", value: [locks[0].id as String]])
         return
     }
     app.updateSetting("e_name", [type: "text", value: c.name])
