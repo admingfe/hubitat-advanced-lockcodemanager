@@ -3,10 +3,12 @@
 ## Set up a machine
 
 ```powershell
-git clone https://github.com/admingfe/hubitat-advanced-lockcodemanager C:\github_repos\gfe\hubitat-advanced-lockcodemanager
+git clone https://admingfe@github.com/admingfe/hubitat-advanced-lockcodemanager.git C:\github_repos\gfe\hubitat-advanced-lockcodemanager
 cd C:\github_repos\gfe\hubitat-advanced-lockcodemanager
 powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
 ```
+
+The `admingfe@` in the URL makes git use the admingfe GitHub account for this repo only (run `gh auth login` for admingfe once per machine).
 
 `bootstrap.ps1` is safe to run again at any time. It:
 
