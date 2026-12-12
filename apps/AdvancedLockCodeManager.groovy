@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.2.3"
+@Field static final String APP_VERSION = "0.3.0"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -519,10 +519,11 @@ String scheduleText(Map c) {
 
 def activePage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
-    state.revealPinId = null
     if (!settings.locks) return settingsPage()
+    boolean reveal = pinsShownOn("activePage")
     dynamicPage(name: "activePage", title: "Lock codes: active now", install: true, uninstall: true) {
         navRow("activePage")
+        showPinsButton("activePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
         List active = (state.codes ?: [:]).values().findAll { isCodeActive(it, t, zone) }.sort { it.slot as int }
@@ -532,7 +533,7 @@ def activePage(params = null) {
                 Long nc = nextChange(c, t, zone)
                 String until = nc ? "until ${fmt(nc)}" : "no end"
                 href(name: "edit_${c.id}", page: "editPage", params: [id: c.id], title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockStatusText(c)} - ${until} - PIN ****")
+                     description: "${lockStatusText(c)} - ${until} - PIN ${pinText(c, reveal)}")
             }
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
@@ -541,18 +542,32 @@ def activePage(params = null) {
             paragraph "<span style='color:#b00'>The lock did not accept some changes. The app retries every ${RETRY_AFTER_FAIL_MIN} minutes.</span>"
             input "btnRetry", "button", title: "Retry now"
         }
-        otherCodesSection()
+        otherCodesSection(reveal)
     }
 }
 
-def hideRevealedPins() {
+/**
+ * PINs on a list page show only after its Show PINs button, and hide again once you go to any
+ * other page. The edit page's own Show PIN is cleared the same way.
+ */
+boolean pinsShownOn(String page) {
     state.revealPinId = null
-    state.revealOthers = false
+    if (state.revealPage != page) state.revealPage = null
+    return state.revealPage == page
+}
+
+def showPinsButton(String page, boolean reveal) {
+    section {
+        input "btnShowPins_${page}", "button", title: reveal ? "Hide PINs" : "Show PINs"
+    }
+}
+
+String pinText(Map c, boolean reveal) {
+    return reveal ? (decrypt(c.pin as String) ?: "?") : "****"
 }
 
 /** Codes on each lock that this app does not manage (e.g. set by the built-in Lock Code Manager). */
-def otherCodesSection() {
-    boolean reveal = state.revealOthers == true
+def otherCodesSection(boolean reveal) {
     section("Other codes on the lock: all active now (not managed by this app)") {
         boolean any = false
         (settings.locks ?: []).each { lock ->
@@ -567,15 +582,15 @@ def otherCodesSection() {
             }
         }
         if (!any) paragraph "None."
-        else input "btnShowOthers", "button", title: reveal ? "Hide PINs" : "Show PINs"
     }
 }
 
 def inactivePage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
-    hideRevealedPins()
+    boolean reveal = pinsShownOn("inactivePage")
     dynamicPage(name: "inactivePage", title: "Lock codes: not active now") {
         navRow("inactivePage")
+        showPinsButton("inactivePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
         List inactive = (state.codes ?: [:]).values().findAll { !isCodeActive(it, t, zone) }.sort { it.name }
@@ -589,7 +604,7 @@ def inactivePage(params = null) {
                     when = nc ? "turns on ${fmt(nc)}" : "not within the next week"
                 }
                 href(name: "edit_${c.id}", page: "editPage", params: [id: c.id], title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockNames(c)} - ${scheduleText(c)} - ${when}")
+                     description: "${lockNames(c)} - ${scheduleText(c)} - ${when} - PIN ${pinText(c, reveal)}")
             }
         }
     }
@@ -597,7 +612,7 @@ def inactivePage(params = null) {
 
 def logPage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
-    hideRevealedPins()
+    pinsShownOn("")
     dynamicPage(name: "logPage", title: "Recent lock code events") {
         navRow("logPage")
         section {
@@ -610,7 +625,7 @@ def logPage(params = null) {
 
 def settingsPage(params = null) {
     state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
-    hideRevealedPins()
+    pinsShownOn("")
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
         navRow("settingsPage")
         section("Locks") {
@@ -658,7 +673,7 @@ String timeSetting(String hm) {
 def loadIntoEditor(String id) {
     clearEditSettings()
     state.editingId = id
-    hideRevealedPins()
+    pinsShownOn("")
     state.editErrors = []
     state.editSaved = false
     Map c = id == "new" ? null : (state.codes ?: [:])[id] as Map
@@ -820,7 +835,10 @@ def deleteFromEditor() {
 def appButtonHandler(String btn) {
     if (btn == "btnShowPin") state.revealPinId = state.revealPinId == state.editingId ? null : state.editingId
     else if (btn == "btnRetry") { state.failed = [:]; sync("retry now") }
-    else if (btn == "btnShowOthers") state.revealOthers = !(state.revealOthers == true)
+    else if (btn.startsWith("btnShowPins_")) {
+        String page = btn.substring("btnShowPins_".length())
+        state.revealPage = state.revealPage == page ? null : page
+    }
     else if (btn == "btnSave") saveFromEditor()
     else if (btn == "btnDelete") deleteFromEditor()
 }

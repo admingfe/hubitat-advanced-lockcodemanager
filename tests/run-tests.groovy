@@ -454,7 +454,7 @@ test("Active page lists other codes on the lock, PINs hidden until Show PINs") {
     app.activePage([:])
     assert app.rendered.any { it.contains("Old guest") && it.contains("slot 7") }
     assert !app.rendered.any { it.contains("8080") || it.contains("7777") }
-    app.appButtonHandler("btnShowOthers")
+    app.appButtonHandler("btnShowPins_activePage")
     app.rendered.clear()
     app.activePage([:])
     assert app.rendered.any { it.contains("8080") }
@@ -529,6 +529,27 @@ test("Retry now (or Done) re-sends a failed code at once instead of waiting an h
     app.state.failed = ["1": ["100": [t: MON(9, 5), op: "set", codeId: "a"]]]
     app.updated(); app.persist()
     assert app.state.failed["1"] == [:] || app.state.failed["1"] == null
+}
+
+test("Show PINs on Active and Inactive reveals the app's own codes for guest look-ups") { app ->
+    setup(app)
+    app.state.codes.b = [id: "b", name: "Weekend guest", slot: 101, lockIds: ["1"], mode: "disabled", pin: app.encrypt("1357")]
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("Cleaner") && it.contains("PIN ****") }
+    app.appButtonHandler("btnShowPins_activePage")
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("Cleaner") && it.contains("PIN 4321") }
+    // Moving to Inactive hides them; its own button reveals its codes.
+    app.rendered.clear(); app.inactivePage([:])
+    assert app.rendered.any { it.contains("Weekend guest") && it.contains("PIN ****") }
+    app.appButtonHandler("btnShowPins_inactivePage")
+    app.rendered.clear(); app.inactivePage([:])
+    assert app.rendered.any { it.contains("Weekend guest") && it.contains("PIN 1357") }
+    // Coming back to Active starts hidden again.
+    app.rendered.clear(); app.activePage([:])
+    assert !app.rendered.any { it.contains("4321") }
+    assert !app.logs.any { it.contains("4321") || it.contains("1357") }
 }
 
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
