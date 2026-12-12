@@ -66,7 +66,7 @@ This repo's `local.env` is separate from `C:\github_repos\gfe\local.env`, which 
 ## First install on the hub (one time)
 
 1. Hubitat: Apps, Add User App, Advanced Lock Code Manager.
-2. Settings: choose the Front Door Lock, keep slots 100 to 149, pick a notification device. Done.
+2. Settings: choose the Front Door Lock, set the slot range (the live hub uses 1 to 200; the default 100 to 149 is safe while another lock manager still uses low slots), pick a notification device. Done. To move codes from another lock manager, remove the lock from it first, then use Settings > Import.
 3. Add a test code with a window starting 5 minutes from now and 5 minutes long. Watch the Log page: "Added" then "Deleted".
 4. Reboot the hub during a window, and again after one closes; confirm the code is restored or removed within a minute of the hub coming back.
 
