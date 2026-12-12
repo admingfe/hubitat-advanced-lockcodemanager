@@ -31,6 +31,9 @@ The app is a single Groovy file, `apps/AdvancedLockCodeManager.groovy`, installe
 | Shared schedules | `codeWindows`, `schedulesPage`, `saveSchedule`, `deleteSchedule` | A code's When is Always on, a shared schedule, its own custom hours, or Disabled. A scheduled code with `scheduleId` uses that schedule's windows, so editing the schedule moves every code on it. A missing schedule gives no windows: the code fails closed. A schedule in use cannot be deleted. "Daytime" (Mon-Sun 8:00 AM-7:00 PM) is seeded once. |
 | PIN cache | `pinOf`, `PIN_CACHE` | `decrypt()` takes about 0.5 s per call on the C-7, so decrypting every code on every sync made each button take over 10 s with 20 codes (measured 2026-12-11). Decrypted PINs are kept in hub memory only, keyed by ciphertext; it empties when the code is re-saved and refills on the next sync (the 15-minute reconcile or hub start). |
 | Delete returns to Active | `deleteFromEditor`, `state.showListInEditor` | Hubitat cannot change page after a button, so after Delete the editor page draws the Active list (with a "Deleted X" notice) until an Add or Edit link opens an editor again. |
+| Notify on use matching | `codeUsedHandler` | The lock reports the name stored in the slot, which stays the old name after a rename or import. A use is matched by slot (the lock slot whose stored name equals the reported name), then by code name. |
+| Unreadable PIN | `sync`, `warnUnreadable` | If a stored PIN cannot be decrypted, that slot is left as it is on the lock (never deleted) and the owner is told once. |
+| Turn on check | `turnOn` | Refuses, with a red notice, when another turned-on code or a code outside the app already uses the same PIN on that lock (the lock would reject it). |
 | Deferred Save | `requestSave`, `flushPendingSave` | Save buttons only mark a save pending. The save runs on the page redraw that follows, or from a 3-second timer. See Known limits for why. |
 
 ## State

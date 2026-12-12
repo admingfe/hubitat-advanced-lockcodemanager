@@ -20,7 +20,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.3"
+@Field static final String APP_VERSION = "0.7.4"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -184,7 +184,7 @@ List planActions(Map desiredPins, Map current, int first, int last, Set owned) {
 /** lockCodes attribute -> slot(int) -> [name:, code:]. Decrypts if the driver encrypts it. */
 Map parseLockCodes(String raw) {
     if (!raw) return [:]
-    String json = raw.trim().startsWith("{") ? raw : decrypt(raw)
+    String json = raw.trim().startsWith("{") ? raw : decryptLockCodes(raw)
     if (!json) return [:]
     Map parsed = new JsonSlurper().parseText(json) as Map
     Map out = [:]
@@ -331,6 +331,21 @@ def setFailed(String lockId, int slot, Map entry) {
  */
 @Field static final Map PIN_CACHE = new ConcurrentHashMap()
 
+/** Decrypted lockCodes values by ciphertext, for drivers that encrypt them. A few entries only. */
+@Field static final Map LOCKCODES_CACHE = new ConcurrentHashMap()
+
+String decryptLockCodes(String raw) {
+    String json = LOCKCODES_CACHE[raw] as String
+    if (json == null) {
+        json = decrypt(raw)
+        if (json != null) {
+            if (LOCKCODES_CACHE.size() > 8) LOCKCODES_CACHE.clear()
+            LOCKCODES_CACHE[raw] = json
+        }
+    }
+    return json
+}
+
 String pinOf(String enc) {
     if (!enc) return null
     String p = PIN_CACHE[enc] as String
@@ -339,6 +354,15 @@ String pinOf(String enc) {
         if (p != null) PIN_CACHE[enc] = p
     }
     return p
+}
+
+/** Tell the owner once per code that its stored PIN could not be read, so it was left alone. */
+def warnUnreadable(Map c) {
+    List told = ((state.unreadableTold ?: []) as List)
+    if (told.contains(c.id)) return
+    state.unreadableTold = told + [c.id]
+    addLog("app", "Could not read the stored PIN of ${c.name}; left it as it is on the lock")
+    notifyOwner("Lock codes: could not read the stored PIN of ${c.name}. It was left as it is on the lock. Open the code and save its PIN again.")
 }
 
 def lockById(String id) { (settings.locks ?: []).find { it.id as String == id } }
@@ -368,9 +392,16 @@ def sync(String reason) {
         String lid = lock.id as String
         Map desired = desiredForLock(codes, lid, t, zone)
         Map desiredPins = [:]
-        desired.each { slot, c -> desiredPins[slot] = pinOf(c.pin as String) }
+        Set unreadable = [] as Set
+        desired.each { slot, c ->
+            String pin = pinOf(c.pin as String)
+            if (pin) desiredPins[slot] = pin
+            else { unreadable << (slot as int); warnUnreadable(c as Map) }
+        }
         Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
         planActions(desiredPins, current, slotFirst(), slotLast(), ownedSlots(lid)).each { Map a ->
+            // A PIN that cannot be decrypted is unknown, not unwanted: never delete it from the door.
+            if (unreadable.contains(a.slot as int)) return
             // For a delete, name the code that owns the slot so the log reads well.
             Map c = (desired[a.slot as int] ?: codes.values().find { (it.slot as int) == (a.slot as int) }) as Map
             Map f = failedEntry(lid, a.slot as int)
@@ -379,6 +410,9 @@ def sync(String reason) {
         }
         pump(lid)
     }
+    // Keep only PINs that a code still uses (drops deleted codes, old PINs and check codes).
+    Set inUse = codes.values().collect { it.pin as String }.findAll { it } as Set
+    PIN_CACHE.keySet().retainAll(inUse)
     Long next = nextTick(codes, t, zone)
     if (next != null) runOnce(new Date(next), "tick", [overwrite: true])
     logDebug("sync (${reason}) done; next change ${next ? fmt(next) : 'none'}")
@@ -533,8 +567,11 @@ def codeUsedHandler(evt) {
     def lock = lockById(lockId)
     String lockName = lock?.displayName ?: lockId
     long t = now()
+    // The lock reports the name stored in the slot, which is the code's name when it was last
+    // sent. A renamed or imported code keeps its old name on the lock, so match by slot first.
+    Set slots = lock ? parseLockCodes(lock.currentValue("lockCodes") as String).findAll { k, v -> (v?.name as String) == name }.keySet().collect { it as int } as Set : [] as Set
     (state.codes ?: [:]).values().findAll { c ->
-        (c.lockIds ?: []).collect { it as String }.contains(lockId) && (c.name as String) == name
+        (c.lockIds ?: []).collect { it as String }.contains(lockId) && (slots.contains(c.slot as int) || (c.name as String) == name)
     }.each { Map c ->
         addLog(lockName, "Unlocked by ${c.name}")
         if (c.notifyOnUse != true) return
@@ -748,8 +785,7 @@ def activePage(params = null) {
     boolean reveal = pinsShownOn("activePage")
     dynamicPage(name: "activePage", title: "Active codes", install: true, uninstall: true) {
         navRow("activePage")
-        // The hub may draw a page twice in a row, so the notice lasts a few seconds, not one draw.
-        if (state.flash && now() - ((state.flashAt ?: 0) as long) < 15000L) { String f = state.flash; section { paragraph "<div style='background:#e3f5e3;border-left:4px solid #2e7d32;padding:6px 10px'><b>${f}</b></div>" } }
+        noticeSection()
         showPinsButton("activePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
@@ -759,7 +795,7 @@ def activePage(params = null) {
             if (active) paragraph rowColorStyle(active.collectEntries { [(it.id as String): isCodeActive(it, t, zone)] })
             active.each { Map c ->
                 String issue = lockIssueText(c, isCodeActive(c, t, zone))
-                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "<b>${c.name}</b>${c.notifyOnUse ? ' <span title=\'Notifies you when used\'>&#128276;</span>' : ''}", width: 10,
+                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "<b>${htmlEscape(c.name as String)}</b>${c.notifyOnUse ? ' <span title=\'Notifies you when used\'>&#128276;</span>' : ''}", width: 10,
                      description: "${scheduleText(c)} - ${worksText(c, t, zone)} - PIN ${pinText(c, reveal)} - slot ${c.slot}${issue ? '<br>' + issue : ''}")
                 input "btnOff_${c.id}", "button", title: "Turn off", width: 2
             }
@@ -832,6 +868,7 @@ def inactivePage(params = null) {
     boolean reveal = pinsShownOn("inactivePage")
     dynamicPage(name: "inactivePage", title: "Inactive codes (turned off)") {
         navRow("inactivePage")
+        noticeSection()
         showPinsButton("inactivePage", reveal)
         long t = now()
         ZoneId zone = hubZone()
@@ -839,7 +876,7 @@ def inactivePage(params = null) {
         section {
             if (!inactive) paragraph "No codes are turned off."
             inactive.each { Map c ->
-                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "<b>${c.name}</b>", width: 10,
+                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "<b>${htmlEscape(c.name as String)}</b>", width: 10,
                      description: "turned off - ${scheduleText(c)} when on - PIN ${pinText(c, reveal)} - slot ${c.slot}")
                 input "btnOn_${c.id}", "button", title: "Turn on", width: 2
             }
@@ -1051,6 +1088,7 @@ def settingsPage(params = null) {
     pinsShownOn("")
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
         navRow("settingsPage")
+        noticeSection()
         section("Locks") {
             input "locks", "capability.lockCodes", title: "Locks this app manages", multiple: true, required: true, submitOnChange: true
         }
@@ -1061,7 +1099,6 @@ def settingsPage(params = null) {
         }
         section("Notifications") {
             input "notifyDevices", "capability.notification", title: "Send notices to (lock problems, and uses of codes set to Notify on use)", multiple: true, required: false
-            if (state.notifyAllMsg) paragraph "<b>${state.notifyAllMsg}</b>"
             input "btnNotifyAll", "button", title: "Turn on Notify on use for every code"
         }
         section("Move codes from Lock Code Manager") {
@@ -1164,7 +1201,7 @@ def editPage(params = null) {
     if (state.showListInEditor) return activePage()
     String id = state.editingId ?: "new"
     Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
-    dynamicPage(name: "editPage", title: existing ? "Edit ${existing.name}" : "Add a code") {
+    dynamicPage(name: "editPage", title: existing ? "Edit ${htmlEscape(existing.name as String)}" : "Add a code") {
         navRow("editPage")
         String result = saveResultText(state.editErrors as List, state.editSaved == true, "The locks update within a minute.")
         if (result) section { paragraph result }
@@ -1317,6 +1354,15 @@ def turnOn(String id) {
     Map codes = state.codes ?: [:]
     Map c = codes[id] as Map
     if (!c) return
+    String pin = pinOf(c.pin as String)
+    Map clash = codes.values().find { Map o ->
+        o.id != c.id && !isTurnedOff(o) && (o.lockIds ?: []).any { (c.lockIds ?: []).contains(it) } && pin && pinOf(o.pin as String) == pin
+    } as Map
+    boolean foreign = pin && (c.lockIds ?: []).any { lid -> ((foreignPins()[lid as String] ?: []) as List).contains(pin) }
+    if (clash || foreign) {
+        setNotice("Not turned on: ${c.name} has the same PIN as ${clash ? clash.name : 'a code on the lock this app does not manage'}. Change one of the PINs first.", true)
+        return
+    }
     c.enabled = true
     if (c.mode == "disabled") c.mode = "always"
     state.codes = codes
@@ -1328,8 +1374,25 @@ def notifyOnEveryCode() {
     Map codes = state.codes ?: [:]
     codes.values().each { it.notifyOnUse = true }
     state.codes = codes
-    state.notifyAllMsg = "Notify on use is on for all ${codes.size()} codes. Turn it off per code on its edit page."
+    // An editor already open on a code would otherwise write its old "off" back on Save.
+    if (state.editingId && state.editingId != "new" && codes[state.editingId as String]) app.updateSetting("e_notifyOnUse", [type: "bool", value: true])
+    setNotice("Notify on use is on for all ${codes.size()} codes. Turn it off per code on its edit page.", false)
     addLog("app", "Notify on use turned on for ${codes.size()} codes")
+}
+
+/**
+ * A short notice for the list and Settings pages. It lasts 15 s rather than one draw, because the
+ * hub may draw a page twice in a row. Text is HTML-escaped when drawn.
+ */
+def setNotice(String text, boolean error) {
+    state.notice = [text: text, error: error, at: now()]
+}
+
+def noticeSection() {
+    Map n = state.notice as Map
+    if (!n || now() - ((n.at ?: 0) as long) >= 15000L) return
+    String style = n.error ? "background:#fde8e8;border-left:4px solid #b00;color:#b00" : "background:#e3f5e3;border-left:4px solid #2e7d32"
+    section { paragraph "<div style='${style};padding:6px 10px'><b>${htmlEscape(n.text as String)}</b></div>" }
 }
 
 def turnOff(String id) {
@@ -1352,9 +1415,8 @@ def deleteFromEditor() {
     // Hubitat cannot change page after a button, so the editor draws the Active list instead
     // until the next Add or Edit link opens an editor.
     state.showListInEditor = true
-    state.flash = c ? "Deleted ${c.name}." : null
-    state.flashAt = now()
     sync("code deleted")
+    if (c) setNotice("Deleted ${c.name}.", false)     // after the sync, which can be slow
 }
 
 /**

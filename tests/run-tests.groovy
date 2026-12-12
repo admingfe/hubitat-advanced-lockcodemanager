@@ -46,7 +46,7 @@ abstract class HubitatAppBase extends Script {
     }
     String encrypt(String s) { s == null ? null : "ENC:" + s.reverse() }
     int decryptCalls = 0
-    String decrypt(String s) { decryptCalls++; s?.startsWith("ENC:") ? s.substring(4).reverse() : s }
+    String decrypt(String s) { decryptCalls++; if (s == "UNREADABLE") return null; s?.startsWith("ENC:") ? s.substring(4).reverse() : s }
 
     def definition(Map m) {}
     def preferences(Closure c) {}
@@ -682,6 +682,107 @@ test("Delete takes you back to the Active list, which keeps working until you op
     assert app.rendered.contains("page:activePage")              // still the list after Turn off
     app.rendered.clear(); app.editPage([id: "new", n: "2"])     // Add code opens the editor again
     assert app.rendered.contains("page:editPage")
+}
+
+// ----- Code review fixes, 2026-12-11 -----
+
+test("review 1: a renamed code still notifies, matched by the slot the lock names") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    assert lock.slots["100"].name == "Cleaner"
+    app.state.codes.a.name = "Maria (cleaner)"
+    app.state.codes.a.notifyOnUse = true
+    app.persist()
+    app.codeUsedHandler([device: lock, value: "Cleaner"])
+    assert app.logs.any { it.startsWith("NOTIFY") && it.contains("Maria (cleaner)") }
+    assert app.state.log.any { it.msg == "Unlocked by Maria (cleaner)" }
+}
+
+test("review 2: Notify-all is not undone by saving an editor that was already open") { app ->
+    setup(app)
+    app.editPage([id: "a", n: "1"])
+    assert app.settings.e_notifyOnUse == false
+    app.appButtonHandler("btnNotifyAll"); app.persist()
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
+    assert app.state.codes.a.notifyOnUse == true
+}
+
+test("review 3: a PIN that cannot be decrypted is never deleted from the lock") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    assert lock.slots["100"]
+    app.state.codes.a.pin = "UNREADABLE"
+    app.persist()
+    int n = lock.commands.size()
+    app.reconcile(); app.persist(); app.reconcile(); app.persist()
+    assert lock.slots["100"] && lock.commands.size() == n
+    assert app.logs.count { it.startsWith("NOTIFY") && it.contains("could not read") } == 1
+}
+
+test("review 4: Turn on refuses a code whose PIN another active code now uses") { app ->
+    setup(app)
+    app.state.codes.a.enabled = false
+    app.state.codes.b = [id: "b", name: "Bob", slot: 101, lockIds: ["1"], mode: "always", pin: app.encrypt("4321")]
+    app.persist()
+    app.appButtonHandler("btnOn_a"); app.persist()
+    assert app.state.codes.a.enabled == false
+    app.rendered.clear(); app.inactivePage([:])
+    assert app.rendered.any { it.contains("Not turned on") && it.contains("Bob") }
+}
+
+test("review 5: the Deleted notice is timed from after the sync, so a slow sync cannot hide it") { app ->
+    setup(app)
+    app.state.codes.b = [id: "b", name: "Bob", slot: 101, lockIds: ["1"], mode: "always", pin: app.encrypt("8642")]
+    app.persist()
+    app.editPage([id: "b", n: "1"])
+    app.metaClass.sync = { String r -> app.clock += 20000L }      // a 20 s sync
+    app.appButtonHandler("btnDelete"); app.persist()
+    app.rendered.clear(); app.editPage([id: "b", n: "1"])
+    assert app.rendered.any { it.contains("Deleted Bob") }
+}
+
+test("review 6: the Notify-all message does not stay on Settings for ever") { app ->
+    setup(app)
+    app.appButtonHandler("btnNotifyAll"); app.persist()
+    app.rendered.clear(); app.settingsPage([:])
+    assert app.rendered.any { it.contains("Notify on use is on for all") }
+    app.clock += 60000L
+    app.rendered.clear(); app.settingsPage([:])
+    assert !app.rendered.any { it.contains("Notify on use is on for all") }
+}
+
+test("review 7: the in-memory PIN cache drops PINs no code uses any more") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    String old = app.state.codes.a.pin
+    assert app.class.PIN_CACHE.containsKey(old)
+    app.editPage([id: "a", n: "1"])
+    app.settings.e_pin = "9753"
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
+    assert !app.class.PIN_CACHE.containsKey(old)
+    app.runHealthCheck(false); app.persist()
+    app.reconcile(); app.persist()
+    assert app.class.PIN_CACHE.keySet().every { k -> app.state.codes.values().any { it.pin == k } }
+}
+
+test("review 8: code names are HTML-escaped in rows and notices") { app ->
+    setup(app)
+    app.state.codes.b = [id: "b", name: "Bob <i>&", slot: 101, lockIds: ["1"], mode: "always", pin: app.encrypt("8642")]
+    app.persist()
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("Bob &lt;i&gt;&amp;") } && !app.rendered.any { it.contains("Bob <i>") }
+    app.editPage([id: "b", n: "1"]); app.appButtonHandler("btnDelete"); app.persist()
+    app.rendered.clear(); app.editPage([id: "b", n: "1"])
+    assert app.rendered.any { it.contains("Deleted Bob &lt;i&gt;&amp;") }
+}
+
+test("review 9: an encrypted lockCodes value is decrypted once, not on every read") { app ->
+    setup(app)
+    String raw = app.encrypt('{"5":{"code":"1234","name":"E"}}')
+    app.parseLockCodes(raw)
+    int n = app.decryptCalls
+    5.times { app.parseLockCodes(raw) }
+    assert app.decryptCalls == n
 }
 
 test("every page renders") { app ->
