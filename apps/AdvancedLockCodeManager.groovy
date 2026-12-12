@@ -19,10 +19,12 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.3.2"
+@Field static final String APP_VERSION = "0.4.0"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
+@Field static final int USE_NOTIFY_GAP_MIN = 10
+@Field static final String CHECK_NAME = "Lock check"
 @Field static final int MAX_LOG = 100
 @Field static final int MAX_WINDOWS = 4
 @Field static final int HORIZON_DAYS = 8
@@ -165,9 +167,10 @@ Map parseLockCodes(String raw) {
     return out
 }
 
+/** The last slot of the range is kept for the daily check's throwaway code, so codes never get it. */
 Integer firstFreeSlot(Map codes, int first, int last, String exceptId) {
     Set used = (codes ?: [:]).values().findAll { it.id != exceptId }.collect { it.slot as int } as Set
-    for (int s = first; s <= last; s++) if (!used.contains(s)) return s
+    for (int s = first; s < last; s++) if (!used.contains(s)) return s
     return null
 }
 
@@ -178,6 +181,9 @@ Integer firstFreeSlot(Map codes, int first, int last, String exceptId) {
 List validateCode(Map code, String pinPlain, Map codes, Map lockCodeLength, Map foreignPins) {
     List errs = []
     if (!code.name?.trim()) errs << "Name is required."
+    else if ((codes ?: [:]).values().any { it.id != code.id && (it.name as String)?.trim()?.equalsIgnoreCase(code.name.trim()) }) {
+        errs << "Another code already has this name. Names must differ so use notices name the right person."
+    }
     if (!code.lockIds) errs << "Pick at least one lock."
     if (pinPlain == null && !code.pin) errs << "PIN is required."
     if (pinPlain != null) {
@@ -221,6 +227,7 @@ def updated() {
 }
 
 def initialize() {
+    state.initVersion = APP_VERSION
     if (state.codes == null) state.codes = [:]
     if (state.queue == null) state.queue = [:]
     if (state.inflight == null) state.inflight = [:]
@@ -230,12 +237,14 @@ def initialize() {
     if (settings.locks) {
         subscribe(settings.locks, "codeChanged", "codeChangedHandler")
         subscribe(settings.locks, "lockCodes", "lockCodesHandler")
+        subscribe(settings.locks, "lastCodeName", "codeUsedHandler")
     }
     subscribe(location, "systemStart", "systemStartHandler")
     runEvery15Minutes("reconcile")
     // A full read asks the lock for every slot (250 on this lock): minutes of radio traffic and
     // battery, and an hour if the lock is not answering. Off unless chosen in Settings.
     if (settings.nightlyRead) schedule("0 30 3 ? * *", "refreshLockCodes")
+    schedule("0 15 3 ? * *", "dailyHealthCheck")
     sync("initialize")
 }
 
@@ -288,6 +297,14 @@ def lockById(String id) { (settings.locks ?: []).find { it.id as String == id } 
 
 /** Bring every lock in line with the schedule, then set the timer for the next change. */
 def sync(String reason) {
+    // Deploying new code does not re-run initialize(); do it here so new subscriptions and
+    // schedules take effect within 15 minutes without anyone pressing Done.
+    if (state.initVersion != APP_VERSION) {
+        unsubscribe()
+        unschedule()
+        initialize()
+        return
+    }
     long t = now()
     ZoneId zone = hubZone()
     Map codes = state.codes ?: [:]
@@ -344,7 +361,7 @@ def pump(String lockId) {
     queues[lockId] = q
     state.queue = queues
     def lock = lockById(lockId)
-    Map code = op.codeId ? (state.codes ?: [:])[op.codeId] as Map : null
+    Map code = codeForOp(op)
     if (!lock || (op.op == "set" && !code)) {
         pump(lockId)
         return
@@ -362,6 +379,12 @@ def pump(String lockId) {
     runIn(CONFIRM_TIMEOUT_SEC, "checkInflight", [overwrite: true])
 }
 
+/** The code an op is about: one of ours, or the daily check's throwaway code. */
+Map codeForOp(Map op) {
+    if (op.check) return [name: CHECK_NAME, pin: op.pin]
+    return op.codeId ? (state.codes ?: [:])[op.codeId] as Map : null
+}
+
 boolean opSatisfied(Map op, Map current, Map code) {
     Map have = current[op.slot as int] as Map
     if (op.op == "delete") return have == null
@@ -376,10 +399,24 @@ boolean confirm(String lockId) {
     Map op = (state.inflight ?: [:])[lockId] as Map
     def lock = lockById(lockId)
     if (!op || !lock) return false
-    Map code = op.codeId ? (state.codes ?: [:])[op.codeId] as Map : null
+    Map code = codeForOp(op)
     Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
     if (!opSatisfied(op, current, code)) return false
     markOwned(lockId, op.slot as int, op.op == "set")
+    Map lc = state.lastConfirmed ?: [:]
+    lc[lockId] = now()
+    state.lastConfirmed = lc
+    if (op.check && op.op == "set") {
+        // The lock took a change: healthy. Remove the throwaway code right away.
+        boolean wasBad = ((state.health ?: [:])[lockId] as Map)?.ok == false
+        setHealth(lockId, true)
+        addLog(lock.displayName as String, "Daily check passed: the lock accepted a code change")
+        if (wasBad) sendNotice("${lock.displayName} is working again: it accepted a code change.")
+        clearInflight(lockId)
+        enqueue(lockId, [op: "delete", slot: op.slot, check: true, attempts: 0])
+        pump(lockId)
+        return true
+    }
     String what = op.op == "set" ? "Added" : "Deleted"
     boolean recovered = failedEntry(lockId, op.slot as int) != null
     setFailed(lockId, op.slot as int, null)
@@ -400,7 +437,7 @@ def retryOrGiveUp(String lockId, String why) {
     if (!op) return
     def lock = lockById(lockId)
     String lockName = lock?.displayName ?: lockId
-    Map code = op.codeId ? (state.codes ?: [:])[op.codeId] as Map : null
+    Map code = codeForOp(op)
     String codeName = code?.name ?: "code"
     clearInflight(lockId)
     if ((op.attempts as int) < MAX_ATTEMPTS) {
@@ -411,6 +448,12 @@ def retryOrGiveUp(String lockId, String why) {
         q.add(0, op)
         queues[lockId] = q
         state.queue = queues
+    } else if (op.check && op.op == "set") {
+        boolean first = ((state.health ?: [:])[lockId] as Map)?.ok != false
+        setHealth(lockId, false)
+        String msg = "${lockName} is not accepting code changes (daily check). Codes already on it still work, but new or changed codes will not reach it. Pull its batteries for 30 seconds, then press Retry now in the app."
+        addLog(lockName, "FAILED: " + msg)
+        if (first) notifyOwner(msg)
     } else {
         String msg = "${lockName}: could not ${op.op} ${codeName} in slot ${op.slot} after ${MAX_ATTEMPTS} tries (${why}). Retrying every ${RETRY_AFTER_FAIL_MIN} minutes."
         boolean first = failedEntry(lockId, op.slot as int) == null
@@ -433,6 +476,63 @@ def codeChangedHandler(evt) {
 
 def lockCodesHandler(evt) {
     confirm(evt.device.id as String)
+}
+
+/** The lock reports the name of the code that opened it (lastCodeName). */
+def codeUsedHandler(evt) {
+    String lockId = evt.device.id as String
+    String name = evt.value as String
+    def lock = lockById(lockId)
+    String lockName = lock?.displayName ?: lockId
+    long t = now()
+    (state.codes ?: [:]).values().findAll { c ->
+        (c.lockIds ?: []).collect { it as String }.contains(lockId) && (c.name as String) == name
+    }.each { Map c ->
+        addLog(lockName, "Unlocked by ${c.name}")
+        if (c.notifyOnUse != true) return
+        Map last = state.useNotified ?: [:]
+        Long prev = last[c.id as String] as Long
+        if (prev != null && t - prev < USE_NOTIFY_GAP_MIN * 60000L) return
+        last[c.id as String] = t
+        state.useNotified = last
+        sendNotice("${c.name} unlocked ${lockName} at ${fmtTime(t)}")
+    }
+}
+
+def setHealth(String lockId, boolean ok) {
+    Map h = state.health ?: [:]
+    h[lockId] = [ok: ok, t: now()]
+    state.health = h
+}
+
+/**
+ * Once a day, prove each lock still accepts code changes (on 2026-12-11 the lock silently stopped
+ * until its batteries were pulled). Skipped for a lock that confirmed a real change in the last day.
+ * Otherwise a random throwaway code goes into the range's last slot and is deleted once confirmed.
+ */
+def dailyHealthCheck() { runHealthCheck(false) }
+
+def runHealthCheck(boolean onlyUnhealthy) {
+    long t = now()
+    (settings.locks ?: []).each { lock ->
+        String lid = lock.id as String
+        boolean unhealthy = ((state.health ?: [:])[lid] as Map)?.ok == false
+        if (onlyUnhealthy && !unhealthy) return
+        Long lastOk = (state.lastConfirmed ?: [:])[lid] as Long
+        if (!unhealthy && lastOk != null && t - lastOk < 24L * 3600000L) return
+        Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
+        Set taken = current.values().collect { it?.code as String } as Set
+        List lengths = current.values().collect { (it?.code as String)?.length() }.findAll { it }
+        int len = lengths ? (lengths.countBy { it }.max { it.value }.key as int) : 4
+        String pin = null
+        Random rnd = new Random()
+        while (pin == null || taken.contains(pin)) {
+            pin = (1..len).collect { rnd.nextInt(10) }.join("")
+        }
+        markOwned(lid, slotLast(), true)   // so a leftover check code is always cleaned up
+        enqueue(lid, [op: "set", slot: slotLast(), check: true, pin: encrypt(pin), attempts: 0])
+        pump(lid)
+    }
 }
 
 def checkInflight() {
@@ -468,7 +568,17 @@ def notifyOwner(String msg) {
     (settings.notifyDevices ?: []).each { it.deviceNotification(msg) }
 }
 
+/** An everyday notice (a code was used, a lock recovered): not a warning. */
+def sendNotice(String msg) {
+    log.info msg
+    (settings.notifyDevices ?: []).each { it.deviceNotification(msg) }
+}
+
 def logDebug(String msg) { if (settings.logEnable) log.debug msg }
+
+String fmtTime(Long ms) {
+    return Instant.ofEpochMilli(ms).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a"))
+}
 
 String fmt(Long ms) {
     if (ms == null) return ""
@@ -538,7 +648,15 @@ def activePage(params = null) {
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
         if (pending) section { paragraph "${pending.size()} lock command(s) waiting to be confirmed." }
-        if ((state.failed ?: [:]).values().any { it }) section {
+        (settings.locks ?: []).each { l ->
+            Map h = (state.health ?: [:])[l.id as String] as Map
+            if (h?.ok == false) section {
+                paragraph "<span style='color:#b00'><b>${l.displayName} is not accepting code changes</b> (daily check ${fmt(h.t as Long)}). Codes already on it still work. Pull its batteries for 30 seconds, then press Retry now.</span>"
+                input "btnRetry", "button", title: "Retry now"
+            }
+        }
+        boolean unhealthy = (state.health ?: [:]).values().any { it?.ok == false }
+        if (!unhealthy && (state.failed ?: [:]).values().any { it }) section {
             paragraph "<span style='color:#b00'>The lock did not accept some changes. The app retries every ${RETRY_AFTER_FAIL_MIN} minutes.</span>"
             input "btnRetry", "button", title: "Retry now"
         }
@@ -640,12 +758,12 @@ def settingsPage(params = null) {
             input "locks", "capability.lockCodes", title: "Locks this app manages", multiple: true, required: true, submitOnChange: true
         }
         section("Reserved slots") {
-            paragraph "The app only adds and deletes codes in this slot range. Keep your master code outside it."
+            paragraph "The app only adds and deletes codes in this slot range. Keep your master code outside it. The last slot is kept for the daily check's throwaway code."
             input "slotFirst", "number", title: "First slot", defaultValue: 100, range: "1..250", required: true
             input "slotLast", "number", title: "Last slot", defaultValue: 149, range: "1..250", required: true
         }
         section("Notifications") {
-            input "notifyDevices", "capability.notification", title: "Notify when a lock fails to take a change", multiple: true, required: false
+            input "notifyDevices", "capability.notification", title: "Send notices to (lock problems, and uses of codes set to Notify on use)", multiple: true, required: false
         }
         section("Advanced") {
             input "nightlyRead", "bool", title: "Read every slot from the lock nightly at 03:30 (uses lock battery)", defaultValue: false
@@ -658,7 +776,7 @@ def settingsPage(params = null) {
 // ----- Add / Edit -----
 
 List editKeys() {
-    List k = ["e_name", "e_pin", "e_locks", "e_mode", "e_startDate", "e_endDate", "e_winCount"]
+    List k = ["e_name", "e_pin", "e_locks", "e_mode", "e_startDate", "e_endDate", "e_winCount", "e_notifyOnUse"]
     (0..<MAX_WINDOWS).each { i -> k += ["e_w${i}_days", "e_w${i}_start", "e_w${i}_end"] }
     return k
 }
@@ -688,6 +806,7 @@ def loadIntoEditor(String id) {
     if (!c) {
         state.editingId = "new"
         app.updateSetting("e_mode", [type: "enum", value: "scheduled"])
+        app.updateSetting("e_notifyOnUse", [type: "bool", value: false])
         app.updateSetting("e_winCount", [type: "number", value: 1])
         List locks = (settings.locks ?: []) as List
         if (locks.size() == 1) app.updateSetting("e_locks", [type: "enum", value: [locks[0].id as String]])
@@ -696,6 +815,7 @@ def loadIntoEditor(String id) {
     app.updateSetting("e_name", [type: "text", value: c.name])
     app.updateSetting("e_locks", [type: "enum", value: c.lockIds])
     app.updateSetting("e_mode", [type: "enum", value: c.mode])
+    app.updateSetting("e_notifyOnUse", [type: "bool", value: c.notifyOnUse == true])
     if (c.startDate) app.updateSetting("e_startDate", [type: "date", value: c.startDate])
     if (c.endDate) app.updateSetting("e_endDate", [type: "date", value: c.endDate])
     List ws = (c.windows ?: []) as List
@@ -734,6 +854,7 @@ def editPage(params = null) {
         }
         section("When") {
             input "e_mode", "enum", title: "Mode", options: MODES, required: false, submitOnChange: true
+            input "e_notifyOnUse", "bool", title: "Notify me when this code is used (at most once every ${USE_NOTIFY_GAP_MIN} minutes)", defaultValue: false
             input "e_startDate", "date", title: "Start date (optional)", required: false
             input "e_endDate", "date", title: "End date (optional)", required: false
         }
@@ -768,6 +889,7 @@ List codeFromEditor() {
         slot     : existing?.slot,
         lockIds  : ((settings.e_locks ?: []) as List).collect { it as String },
         mode     : settings.e_mode ?: "scheduled",
+        notifyOnUse: settings.e_notifyOnUse == true,
         startDate: settings.e_startDate ?: null,
         endDate  : settings.e_endDate ?: null,
         windows  : []
@@ -844,7 +966,7 @@ def deleteFromEditor() {
 
 def appButtonHandler(String btn) {
     if (btn == "btnShowPin") state.revealPinId = state.revealPinId == state.editingId ? null : state.editingId
-    else if (btn == "btnRetry") { state.failed = [:]; sync("retry now") }
+    else if (btn == "btnRetry") { state.failed = [:]; runHealthCheck(true); sync("retry now") }
     else if (btn.startsWith("btnShowPins_")) {
         String page = btn.substring("btnShowPins_".length())
         state.revealPage = state.revealPage == page ? null : page

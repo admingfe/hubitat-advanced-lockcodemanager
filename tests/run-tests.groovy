@@ -578,6 +578,100 @@ test("a new code starts with the lock selected when the app has only one lock") 
     assert !app.settings.e_locks
 }
 
+// ------------------------------------------------------------------------------------
+// Notify on use (lock reports the code's name in a lastCodeName event; seen on the hub 2026-12-11)
+// ------------------------------------------------------------------------------------
+
+def used = { app, FakeLock lock, String name -> app.codeUsedHandler([device: lock, name: "lastCodeName", value: name]); app.persist() }
+
+test("notify on use sends one notice per code per 10 minutes, only for codes that ask for it") { app ->
+    FakeLock lock = setup(app)
+    app.state.codes.a.notifyOnUse = true
+    app.state.codes.b = [id: "b", name: "Quiet guest", slot: 101, lockIds: ["1"], mode: "always", pin: app.encrypt("1357")]
+    app.persist()
+    app.clock = MON(9, 0); used(app, lock, "Cleaner")
+    assert app.logs.count { it.startsWith("NOTIFY") && it.contains("Cleaner") && it.contains("Front Door") } == 1
+    app.clock = MON(9, 5); used(app, lock, "Cleaner")
+    assert app.logs.count { it.startsWith("NOTIFY") } == 1
+    app.clock = MON(9, 11); used(app, lock, "Cleaner")
+    assert app.logs.count { it.startsWith("NOTIFY") } == 2
+    used(app, lock, "Quiet guest")
+    used(app, lock, "Someone set elsewhere")
+    assert app.logs.count { it.startsWith("NOTIFY") } == 2
+    assert app.state.log.any { it.msg.contains("Unlocked by Cleaner") }
+    assert app.state.log.any { it.msg.contains("Unlocked by Quiet guest") }
+}
+
+test("notify on use round-trips through the editor") { app ->
+    setup(app)
+    app.editPage([id: "a"])
+    assert !app.settings.e_notifyOnUse
+    app.settings.e_notifyOnUse = true
+    app.appButtonHandler("btnSave"); app.persist()
+    assert app.state.codes.a.notifyOnUse == true
+    app.activePage([:]); app.editPage([id: "a"])
+    assert app.settings.e_notifyOnUse == true
+}
+
+test("two codes cannot share a name, so a use notice names the right guest") { app ->
+    setup(app)
+    Map c = [id: "new1", name: "cleaner", lockIds: ["1"], mode: "always"]
+    assert app.validateCode(c, "2468", app.state.codes, [:], [:]).any { it.contains("name") }
+}
+
+// ------------------------------------------------------------------------------------
+// Daily health check: can the lock still take a code change?
+// ------------------------------------------------------------------------------------
+
+test("daily check adds and removes a throwaway code in the reserved check slot when healthy") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(3, 15); app.dailyHealthCheck(); app.persist()
+    assert lock.commands.collect { it.op } == ["set", "delete"]
+    assert lock.commands.every { it.slot == 149 }
+    assert !lock.slots.containsKey("149")
+    assert app.state.health["1"].ok == true
+    assert !app.logs.any { it.startsWith("NOTIFY") }
+    assert !app.state.failed["1"]?.get("149")
+}
+
+test("daily check is skipped when the lock confirmed a real change in the last day") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(8, 0); app.tick(); app.persist()
+    int n = lock.commands.size()
+    app.clock = at(2027, 1, 5, 3, 15); app.dailyHealthCheck(); app.persist()
+    assert lock.commands.size() == n
+}
+
+test("daily check warns once when the lock stops taking changes, and again when it recovers") { app ->
+    FakeLock lock = setup(app, [autoRespond: false])
+    app.clock = MON(3, 15); app.dailyHealthCheck(); app.persist()
+    3.times { lock.fire("failed") }
+    assert app.logs.count { it.startsWith("NOTIFY") && it.contains("not accepting code changes") } == 1
+    assert app.state.health["1"].ok == false
+    assert !app.state.failed["1"]?.get("149")          // no hourly retries of the check code
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("not accepting code changes") }
+    lock.autoRespond = true
+    app.clock = at(2027, 1, 5, 3, 15); app.dailyHealthCheck(); app.persist()
+    assert app.state.health["1"].ok == true
+    assert app.logs.any { it.startsWith("NOTIFY") && it.contains("working again") }
+    assert !lock.slots.containsKey("149")
+}
+
+test("codes never get the reserved check slot") { app ->
+    assert app.firstFreeSlot([x: [id: "x", slot: 100]], 100, 101, "new") == null
+}
+
+test("after a deploy the app re-subscribes and re-schedules by itself on its next run") { app ->
+    setup(app)
+    app.subscriptions.clear(); app.scheduled.clear()
+    app.state.initVersion = "0.0.1"
+    app.clock = MON(9, 0); app.reconcile(); app.persist()
+    assert app.subscriptions.any { it[1] == "lastCodeName" }
+    assert app.scheduled.any { it.handler == "dailyHealthCheck" }
+    assert app.state.initVersion == app.APP_VERSION
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".

@@ -87,3 +87,9 @@ These came out of the spec review and are built into version 1.
 10. **Reserved range defaults to slots 100 to 149**, well clear of the 18 existing codes. The app also deletes only slots it put on the lock itself, so a badly chosen range can never wipe codes set elsewhere.
 11. **Failure notifications** go to the notification devices chosen in Settings.
 12. **Built-in Lock Code Manager and this app on the same lock**: safe as long as they use different slots. Retire Lock Code Manager per lock when its codes have been moved over.
+
+## Added after first use (Dec 11, 2026)
+
+1. **Show PINs** on the Active and Inactive pages, because guests often need reminding of their PIN.
+2. **Notify on use**, per code and off by default: a notice when that code opens the lock, at most once every 10 minutes per code. Notices go to the notification devices in Settings.
+3. **Daily lock check** at 03:15. On Dec 11 the lock stopped accepting code changes without any error until its batteries were pulled. The check proves each lock still takes a change and notifies the owner if not. The last slot of the reserved range is kept for it.

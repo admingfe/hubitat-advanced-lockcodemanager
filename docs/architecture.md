@@ -24,6 +24,9 @@ The app is a single Groovy file, `apps/AdvancedLockCodeManager.groovy`, installe
 | Validation (pure) | `validateCode`, `firstFreeSlot` | Checks a code before it is saved. |
 | Sync | `sync`, `tick`, `reconcile`, `systemStartHandler`, `refreshLockCodes` | Runs the diff for every lock, queues actions, and schedules the next `tick` with `runOnce` at the next window edge. |
 | Command queue | `enqueue`, `pump`, `confirm`, `retryOrGiveUp`, `checkInflight`, `codeChangedHandler`, `lockCodesHandler` | At most one command in flight per lock. A command is confirmed when the lock's `lockCodes` shows the result. A `failed` event or 45 seconds without confirmation means a retry. After 3 tries the slot is marked failed (`state.failed`), the owner is notified once, the Active page shows FAILED, and the app tries again every 60 minutes until it works. "Retry now" on the Active page, or Done on the app, retries at once. Every sync also clears a command left in flight for more than 90 seconds, so a lost timer cannot block a lock. |
+| Notify on use | `codeUsedHandler` | The lock's `lastCodeName` event names the code that opened it. Every use of one of the app's codes goes in the Log; codes with Notify on use (off by default) also send a notice, at most once per code every 10 minutes. Code names must be unique so the notice names the right person. |
+| Daily lock check | `dailyHealthCheck`, `runHealthCheck`, `setHealth` | 03:15 each day. Skipped for a lock that confirmed a real change in the last 24 hours. Otherwise puts a random throwaway code in the range's last slot (never given to a code) and deletes it once the lock confirms. If the lock does not take it after 3 tries, the owner is notified once and the Active page shows a red banner with Retry now; a notice follows when it works again. Added after the lock silently stopped taking changes on 2026-12-11. |
+| Self-upgrade | `sync` | Deploying code does not re-run `initialize()`. `state.initVersion` differs from `APP_VERSION` after a deploy, so the next sync re-subscribes and re-schedules. |
 | UI | `activePage`, `inactivePage`, `editPage`, `logPage`, `settingsPage` | Hubitat pages linked from a top row of buttons (Hubitat has no native tabs). |
 
 ## State
@@ -37,6 +40,10 @@ All in the app's `state` (persisted by the hub as JSON, so map keys are strings)
 | `inflight` | lockId -> the one command sent and not yet confirmed | Plus `sentAt`. |
 | `owned` | lockId -> slots this app has put on that lock | Only these (plus slots of the app's own codes) are ever deleted. |
 | `failed` | lockId -> slot -> `{t, op, codeId, why}` | Slots the lock refused; retried hourly, cleared on success. |
+| `health` | lockId -> `{ok, t}` | Result of the last daily check. |
+| `lastConfirmed` | lockId -> time | Last time the lock confirmed any change. |
+| `useNotified` | codeId -> time | Last use notice per code, for the 10-minute limit. |
+| `initVersion` | app version | Which version last ran `initialize()`. |
 | `log` | newest-first list of `{t, lock, msg}`, max 100 | Shown on the Log page. Never contains a PIN. |
 | `editingId`, `editErrors`, `editSaved`, `editorParamsId` | editor scratch | The editor's inputs are settings named `e_*`. `editorParamsId` stops a re-render from resetting the form. |
 | `revealPinId`, `revealPage` | which PINs are shown right now | `revealPage` is the list page (Active or Inactive) whose Show PINs was pressed. Cleared when you go to any other page. |
