@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.6.0"
+@Field static final String APP_VERSION = "0.6.1"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -708,6 +708,7 @@ def activePage(params = null) {
             active.each { Map c ->
                 href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
                      description: "${lockStatusText(c)} - ${scheduleText(c)} - ${worksText(c, t, zone)} - PIN ${pinText(c, reveal)}")
+                input "btnOff_${c.id}", "button", title: "Turn off ${c.name}"
             }
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
@@ -1184,6 +1185,16 @@ def turnOn(String id) {
     sync("code turned on")
 }
 
+def turnOff(String id) {
+    Map codes = state.codes ?: [:]
+    Map c = codes[id] as Map
+    if (!c) return
+    c.enabled = false
+    state.codes = codes
+    addLog("app", "Turned off ${c.name}")
+    sync("code turned off")
+}
+
 def deleteFromEditor() {
     String id = state.editingId
     Map codes = state.codes ?: [:]
@@ -1221,6 +1232,7 @@ def appButtonHandler(String btn) {
         state.revealPage = state.revealPage == page ? null : page
     }
     else if (btn.startsWith("btnOn_")) turnOn(btn.substring("btnOn_".length()))
+    else if (btn.startsWith("btnOff_")) turnOff(btn.substring("btnOff_".length()))
     else if (btn == "btnSave") requestSave("code")
     else if (btn == "btnDelete") deleteFromEditor()
     else if (btn == "btnSchedSave") requestSave("schedule")

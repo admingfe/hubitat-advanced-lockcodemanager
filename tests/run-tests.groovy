@@ -521,6 +521,23 @@ test("the editor has an on/off switch and When no longer offers Disabled") { app
     assert app.settings.e_enabled == true
 }
 
+test("Turn off on the Active page moves a code to Inactive and off the lock") { app ->
+    FakeLock lock = setup(app)
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    assert lock.slots["100"]?.code == "4321"
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.contains("input:btnOff_a")
+    app.appButtonHandler("btnOff_a"); app.persist()
+    assert app.state.codes.a.enabled == false
+    assert app.state.log.any { it.msg?.contains("Turned off Cleaner") }
+    app.tick(); app.persist()
+    assert lock.slots["100"] == null
+    app.rendered.clear(); app.inactivePage([:])
+    assert app.rendered.contains("input:btnOn_a")
+    app.appButtonHandler("btnOn_a"); app.tick(); app.persist()
+    assert lock.slots["100"]?.code == "4321"
+}
+
 test("every page renders") { app ->
     setup(app)
     app.clock = MON(9, 0)
