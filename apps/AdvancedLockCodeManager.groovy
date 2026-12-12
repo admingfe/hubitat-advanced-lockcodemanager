@@ -20,7 +20,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.4"
+@Field static final String APP_VERSION = "0.7.5"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -193,8 +193,9 @@ Map parseLockCodes(String raw) {
 }
 
 /** The last slot of the range is kept for the daily check's throwaway code, so codes never get it. */
-Integer firstFreeSlot(Map codes, int first, int last, String exceptId) {
+Integer firstFreeSlot(Map codes, int first, int last, String exceptId, Set occupied = [] as Set) {
     Set used = (codes ?: [:]).values().findAll { it.id != exceptId }.collect { it.slot as int } as Set
+    used.addAll(occupied.collect { it as int })      // slots holding codes this app does not manage
     for (int s = first; s < last; s++) if (!used.contains(s)) return s
     return null
 }
@@ -1093,7 +1094,7 @@ def settingsPage(params = null) {
             input "locks", "capability.lockCodes", title: "Locks this app manages", multiple: true, required: true, submitOnChange: true
         }
         section("Reserved slots") {
-            paragraph "The app only adds and deletes codes in this slot range. Keep your master code outside it. The last slot is kept for the daily check's throwaway code."
+            paragraph "New codes go in the first free slot of this range. A slot holding a code this app does not manage is skipped and never changed. Imported codes keep their own slots. Keep your own code above the last slot. The last slot is kept for the daily check's throwaway code."
             input "slotFirst", "number", title: "First slot", defaultValue: 100, range: "1..250", required: true
             input "slotLast", "number", title: "Last slot", defaultValue: 149, range: "1..250", required: true
         }
@@ -1312,6 +1313,18 @@ Map lockCodeLengths() {
     return out
 }
 
+/** Slots on any of these locks that hold a code this app does not own. */
+Set foreignSlots(List lockIds) {
+    Set out = [] as Set
+    (lockIds ?: []).each { lid ->
+        def l = lockById(lid as String)
+        if (!l) return
+        Set mine = ownedSlots(lid as String)
+        parseLockCodes(l.currentValue("lockCodes") as String).keySet().each { k -> if (!mine.contains(k as int)) out << (k as int) }
+    }
+    return out
+}
+
 /** lockId -> PINs on that lock in slots this app does not own. */
 Map foreignPins() {
     Map out = [:]
@@ -1330,7 +1343,7 @@ def saveFromEditor() {
     Map codes = state.codes ?: [:]
     List errs = validateCode(c, pinPlain, codes, lockCodeLengths(), foreignPins())
     if (c.slot == null) {
-        Integer s = firstFreeSlot(codes, slotFirst(), slotLast(), c.id as String)
+        Integer s = firstFreeSlot(codes, slotFirst(), slotLast(), c.id as String, foreignSlots(c.lockIds as List))
         if (s == null) errs << "No free slot left in the reserved range ${slotFirst()}-${slotLast()}."
         c.slot = s
     }

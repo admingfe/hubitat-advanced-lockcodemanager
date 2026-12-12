@@ -785,6 +785,22 @@ test("review 9: an encrypted lockCodes value is decrypted once, not on every rea
     assert app.decryptCalls == n
 }
 
+test("a new code never gets a slot holding a code the app does not manage") { app ->
+    FakeLock lock = setup(app)
+    app.settings.slotFirst = 1
+    app.settings.slotLast = 200
+    app.state.codes = [:]
+    lock.slots["1"] = [code: "1111", name: "Owner"]
+    app.persist()
+    app.editPage([id: "new", n: "1"])
+    app.settings.e_name = "Guest"
+    app.settings.e_pin = "2468"
+    app.appButtonHandler("btnSave"); app.editPage([:]); app.persist()
+    assert app.state.codes.values().first().slot == 2          // 1 is Owner's, 3 is the master
+    app.clock = MON(9, 0); app.reconcile(); app.persist()
+    assert lock.slots["1"].code == "1111" && lock.slots["3"].code == "7777"
+}
+
 test("every page renders") { app ->
     setup(app)
     app.clock = MON(9, 0)
