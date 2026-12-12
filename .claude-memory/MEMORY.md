@@ -1,2 +1,3 @@
 - [reference_hubitat_page_params](reference_hubitat_page_params.md) - Hubitat passes the href params map to every page method; declare pages as def x(params = null)
 - [project_lock_user_codes_unresponsive](project_lock_user_codes_unresponsive.md) - Front Door Lock stopped answering all user-code set/get on 2026-12-11; lock/unlock fine; fixed by a lock battery pull
+- [reference_hubitat_page_redraws](reference_hubitat_page_redraws.md) - Hubitat redraws pages with the same params and draws the parent page mid-submit; use a one-off marker in href params
