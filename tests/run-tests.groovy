@@ -468,6 +468,43 @@ test("Active page lists other codes on the lock, PINs hidden until Show PINs") {
     assert !app.logs.any { it.contains("8080") }
 }
 
+test("a command stuck without a timer is un-stuck by the 15-minute check, owner told once") { app ->
+    // Bug 2026-12-11: after the 3rd try the confirmation timer never fired and the code sat
+    // "in flight" forever: no error, no notification, and the 15-minute check could not resend.
+    FakeLock lock = setup(app, [autoRespond: false])
+    app.clock = MON(8, 0)
+    app.state.codes.a.mode = "always"
+    app.state.inflight = ["1": [op: "set", slot: 100, codeId: "a", attempts: 3, sentAt: MON(8, 0)]]
+    app.persist()
+    app.clock = MON(8, 15); app.reconcile(); app.persist()
+    assert app.state.inflight == [:]
+    assert app.logs.count { it.startsWith("NOTIFY") } == 1
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("FAILED") }
+    // Within the hour: no resend, no second notification.
+    int sent = lock.commands.size()
+    app.clock = MON(8, 30); app.reconcile(); app.persist()
+    assert lock.commands.size() == sent
+    // After an hour it tries again; this time the lock takes it.
+    lock.autoRespond = true
+    app.clock = MON(9, 20); app.reconcile(); app.persist()
+    assert lock.slots["100"]?.code == "4321"
+    assert app.state.log.any { it.msg.contains("after earlier failures") }
+    assert app.logs.count { it.startsWith("NOTIFY") } == 1
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("Front Door: on the lock") }
+}
+
+test("Active page says whether each code is really on the lock") { app ->
+    FakeLock lock = setup(app, [autoRespond: false])
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("Cleaner") && it.contains("sending (try 1 of 3)") }
+    lock.slots["7"] = [code: "8080", name: "Old guest"]
+    app.rendered.clear(); app.activePage([:])
+    assert app.rendered.any { it.contains("Old guest") && it.contains("active") }
+}
+
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->
     // Hubitat calls the page method with the href's params (an empty map for plain links).
     // Bug 2026-12-11: activePage() took no argument, so the hub threw "String.call() ... HashMap".

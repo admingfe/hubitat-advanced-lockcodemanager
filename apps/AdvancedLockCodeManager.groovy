@@ -19,9 +19,10 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.2.0"
+@Field static final String APP_VERSION = "0.2.1"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
+@Field static final int RETRY_AFTER_FAIL_MIN = 60
 @Field static final int MAX_LOG = 100
 @Field static final int MAX_WINDOWS = 4
 @Field static final int HORIZON_DAYS = 8
@@ -224,6 +225,7 @@ def initialize() {
     if (state.inflight == null) state.inflight = [:]
     if (state.log == null) state.log = []
     if (state.owned == null) state.owned = [:]
+    if (state.failed == null) state.failed = [:]
     if (settings.locks) {
         subscribe(settings.locks, "codeChanged", "codeChangedHandler")
         subscribe(settings.locks, "lockCodes", "lockCodesHandler")
@@ -267,6 +269,18 @@ def markOwned(String lockId, int slot, boolean owned) {
     state.owned = all
 }
 
+Map failedEntry(String lockId, int slot) {
+    return ((state.failed ?: [:])[lockId] ?: [:])[slot as String] as Map
+}
+
+def setFailed(String lockId, int slot, Map entry) {
+    Map all = state.failed ?: [:]
+    Map m = (all[lockId] ?: [:]) as Map
+    if (entry == null) m.remove(slot as String) else m[slot as String] = entry
+    all[lockId] = m
+    state.failed = all
+}
+
 def lockById(String id) { (settings.locks ?: []).find { it.id as String == id } }
 
 /** Bring every lock in line with the schedule, then set the timer for the next change. */
@@ -274,6 +288,14 @@ def sync(String reason) {
     long t = now()
     ZoneId zone = hubZone()
     Map codes = state.codes ?: [:]
+    // A command that was never confirmed or timed out (a lost timer, a hub restart mid-send) must
+    // not block the lock forever: treat anything older than two timeouts as unconfirmed.
+    (state.inflight ?: [:]).keySet().collect { it as String }.each { String lid ->
+        Map op = (state.inflight ?: [:])[lid] as Map
+        if (op && !confirm(lid) && t - ((op.sentAt ?: 0) as long) >= 2 * CONFIRM_TIMEOUT_SEC * 1000L) {
+            retryOrGiveUp(lid, "no confirmation from the lock")
+        }
+    }
     (settings.locks ?: []).each { lock ->
         String lid = lock.id as String
         Map desired = desiredForLock(codes, lid, t, zone)
@@ -283,6 +305,8 @@ def sync(String reason) {
         planActions(desiredPins, current, slotFirst(), slotLast(), ownedSlots(lid)).each { Map a ->
             // For a delete, name the code that owns the slot so the log reads well.
             Map c = (desired[a.slot as int] ?: codes.values().find { (it.slot as int) == (a.slot as int) }) as Map
+            Map f = failedEntry(lid, a.slot as int)
+            if (f && t - (f.t as long) < RETRY_AFTER_FAIL_MIN * 60000L) return   // back off after a failure
             enqueue(lid, [op: a.op, slot: a.slot, codeId: c?.id, attempts: 0])
         }
         pump(lid)
@@ -354,7 +378,9 @@ boolean confirm(String lockId) {
     if (!opSatisfied(op, current, code)) return false
     markOwned(lockId, op.slot as int, op.op == "set")
     String what = op.op == "set" ? "Added" : "Deleted"
-    addLog(lock.displayName as String, "${what} ${code?.name ?: 'code'} in slot ${op.slot}")
+    boolean recovered = failedEntry(lockId, op.slot as int) != null
+    setFailed(lockId, op.slot as int, null)
+    addLog(lock.displayName as String, "${what} ${code?.name ?: 'code'} in slot ${op.slot}" + (recovered ? " (after earlier failures)" : ""))
     clearInflight(lockId)
     pump(lockId)
     return true
@@ -383,9 +409,11 @@ def retryOrGiveUp(String lockId, String why) {
         queues[lockId] = q
         state.queue = queues
     } else {
-        String msg = "${lockName}: could not ${op.op} ${codeName} in slot ${op.slot} after ${MAX_ATTEMPTS} tries (${why})"
+        String msg = "${lockName}: could not ${op.op} ${codeName} in slot ${op.slot} after ${MAX_ATTEMPTS} tries (${why}). Retrying every ${RETRY_AFTER_FAIL_MIN} minutes."
+        boolean first = failedEntry(lockId, op.slot as int) == null
+        setFailed(lockId, op.slot as int, [t: now(), op: op.op, codeId: op.codeId, why: why])
         addLog(lockName, "FAILED: " + msg)
-        notifyOwner("Lock code problem - " + msg)
+        if (first) notifyOwner("Lock code problem - " + msg)
     }
     pump(lockId)
 }
@@ -411,7 +439,7 @@ def checkInflight() {
         if (confirm(lid)) return
         Map op = (state.inflight ?: [:])[lid] as Map
         if (!op) return
-        if (t - (op.sentAt as long) >= CONFIRM_TIMEOUT_SEC * 1000L) {
+        if (t - (op.sentAt as long) >= (CONFIRM_TIMEOUT_SEC - 5) * 1000L) {
             retryOrGiveUp(lid, "no confirmation from the lock")
         } else {
             waiting = true
@@ -456,6 +484,25 @@ def navRow(String current) {
     }
 }
 
+/** Per lock: is this code really on it, being sent, or failing? */
+String codeLockStatus(Map c, def lock) {
+    String lid = lock.id as String
+    int slot = c.slot as int
+    Map op = (state.inflight ?: [:])[lid] as Map
+    if (op && (op.slot as int) == slot) return "sending (try ${op.attempts} of ${MAX_ATTEMPTS})"
+    if (((state.queue ?: [:])[lid] ?: []).any { (it.slot as int) == slot }) return "waiting to send"
+    if (failedEntry(lid, slot)) return "<span style='color:#b00'>FAILED: the lock did not accept it, retrying hourly</span>"
+    Map have = parseLockCodes(lock.currentValue("lockCodes") as String)[slot] as Map
+    return have ? "on the lock" : "not on the lock yet"
+}
+
+String lockStatusText(Map c) {
+    (c.lockIds ?: []).collect { lid ->
+        def lock = lockById(lid as String)
+        lock ? "${lock.displayName}: ${codeLockStatus(c, lock)}" : "?"
+    }.join("; ")
+}
+
 String lockNames(Map c) {
     (c.lockIds ?: []).collect { lockById(it as String)?.displayName ?: "?" }.join(", ")
 }
@@ -482,7 +529,7 @@ def activePage(params = null) {
                 Long nc = nextChange(c, t, zone)
                 String until = nc ? "until ${fmt(nc)}" : "no end"
                 href(name: "edit_${c.id}", page: "editPage", params: [id: c.id], title: "${c.name}  (slot ${c.slot})",
-                     description: "${lockNames(c)} - ${until} - PIN ****")
+                     description: "${lockStatusText(c)} - ${until} - PIN ****")
             }
         }
         List pending = (state.queue ?: [:]).values().flatten() + (state.inflight ?: [:]).values()
@@ -499,13 +546,13 @@ def hideRevealedPins() {
 /** Codes on each lock that this app does not manage (e.g. set by the built-in Lock Code Manager). */
 def otherCodesSection() {
     boolean reveal = state.revealOthers == true
-    section("Other codes on the lock (not managed by this app)") {
+    section("Other codes on the lock: all active now (not managed by this app)") {
         boolean any = false
         (settings.locks ?: []).each { lock ->
             Set mine = ownedSlots(lock.id as String)
             Map current = parseLockCodes(lock.currentValue("lockCodes") as String)
             List rows = current.findAll { k, v -> !mine.contains(k as int) }.sort { it.key as int }.collect { k, v ->
-                "${v?.name ?: '(no name)'} - slot ${k} - PIN ${reveal ? (v?.code ?: '?') : '****'}"
+                "${v?.name ?: '(no name)'} - slot ${k} - active - PIN ${reveal ? (v?.code ?: '?') : '****'}"
             }
             if (rows) {
                 any = true

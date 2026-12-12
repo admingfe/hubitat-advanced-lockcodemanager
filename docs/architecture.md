@@ -23,7 +23,7 @@ The app is a single Groovy file, `apps/AdvancedLockCodeManager.groovy`, installe
 | Diff (pure) | `desiredForLock`, `planActions`, `parseLockCodes` | Turns desired codes and the lock's current codes into a list of `set` / `delete` actions inside the reserved slot range. |
 | Validation (pure) | `validateCode`, `firstFreeSlot` | Checks a code before it is saved. |
 | Sync | `sync`, `tick`, `reconcile`, `systemStartHandler`, `refreshLockCodes` | Runs the diff for every lock, queues actions, and schedules the next `tick` with `runOnce` at the next window edge. |
-| Command queue | `enqueue`, `pump`, `confirm`, `retryOrGiveUp`, `checkInflight`, `codeChangedHandler`, `lockCodesHandler` | At most one command in flight per lock. A command is confirmed when the lock's `lockCodes` shows the result. A `failed` event or 45 seconds without confirmation means a retry; after 3 tries the owner is notified. |
+| Command queue | `enqueue`, `pump`, `confirm`, `retryOrGiveUp`, `checkInflight`, `codeChangedHandler`, `lockCodesHandler` | At most one command in flight per lock. A command is confirmed when the lock's `lockCodes` shows the result. A `failed` event or 45 seconds without confirmation means a retry. After 3 tries the slot is marked failed (`state.failed`), the owner is notified once, the Active page shows FAILED, and the app tries again every 60 minutes until it works. Every sync also clears a command left in flight for more than 90 seconds, so a lost timer cannot block a lock. |
 | UI | `activePage`, `inactivePage`, `editPage`, `logPage`, `settingsPage` | Hubitat pages linked from a top row of buttons (Hubitat has no native tabs). |
 
 ## State
@@ -36,6 +36,7 @@ All in the app's `state` (persisted by the hub as JSON, so map keys are strings)
 | `queue` | lockId -> list of `{op, slot, codeId, attempts}` | Waiting commands. |
 | `inflight` | lockId -> the one command sent and not yet confirmed | Plus `sentAt`. |
 | `owned` | lockId -> slots this app has put on that lock | Only these (plus slots of the app's own codes) are ever deleted. |
+| `failed` | lockId -> slot -> `{t, op, codeId, why}` | Slots the lock refused; retried hourly, cleared on success. |
 | `log` | newest-first list of `{t, lock, msg}`, max 100 | Shown on the Log page. Never contains a PIN. |
 | `editingId`, `editErrors`, `editSaved`, `editorParamsId` | editor scratch | The editor's inputs are settings named `e_*`. `editorParamsId` stops a re-render from resetting the form. |
 | `revealPinId`, `revealOthers` | which PINs are shown right now | Cleared when you leave the page. |
