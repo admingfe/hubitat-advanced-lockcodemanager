@@ -63,7 +63,8 @@ abstract class HubitatAppBase extends Script {
     def section(String t, Closure c) { c.call() }
     def section(Map m, String t, Closure c) { c.call() }
     def paragraph(Object t) { rendered << t.toString() }
-    def href(Map m) { rendered << ("href:" + m.title + " | " + (m.description ?: "")) }
+    Map hrefParams = [:]   // href name -> params, so a test can "click" a link exactly as rendered
+    def href(Map m) { rendered << ("href:" + m.title + " | " + (m.description ?: "")); if (m.name) hrefParams[m.name] = m.params }
     def input(Map m) { rendered << "input:" + m.name }
     def input(String n, String t) { rendered << "input:" + n }
     def input(Map m, String n, String t) { rendered << "input:" + n }
@@ -428,7 +429,7 @@ test("the editor survives Hubitat re-sending the page params after Save") { app 
     assert app.rendered.any { it.contains("Saved") }
     // Leaving the editor and clicking Add code again gives a blank form.
     app.activePage([:])
-    app.editPage([id: "new"])
+    app.editPage(app.hrefParams["nav_editPage"])
     assert !app.settings.e_name
 }
 
@@ -440,9 +441,9 @@ test("Show PIN reveals a code's PIN on its edit page until you leave the page") 
     app.rendered.clear()
     app.editPage([id: "a"])                       // the hub's re-render after the button
     assert app.rendered.any { it.contains("4321") }
-    app.activePage([:])
+    app.inactivePage([:])                         // Cleaner is outside its window at 07:00
     app.rendered.clear()
-    app.editPage([id: "a"])
+    app.editPage(app.hrefParams["edit_a"])
     assert !app.rendered.any { it.contains("4321") }
     assert !app.logs.any { it.contains("4321") }
 }
@@ -574,7 +575,7 @@ test("a new code starts with the lock selected when the app has only one lock") 
     // With two locks, the user chooses.
     app.settings.locks << new FakeLock(id: "2", displayName: "Back Door", app: app)
     app.activePage([:])
-    app.editPage([id: "new"])
+    app.editPage(app.hrefParams["nav_editPage"])
     assert !app.settings.e_locks
 }
 
@@ -609,7 +610,7 @@ test("notify on use round-trips through the editor") { app ->
     app.settings.e_notifyOnUse = true
     app.appButtonHandler("btnSave"); app.persist()
     assert app.state.codes.a.notifyOnUse == true
-    app.activePage([:]); app.editPage([id: "a"])
+    app.inactivePage([:]); assert app.hrefParams["edit_a"]; app.editPage(app.hrefParams["edit_a"])
     assert app.settings.e_notifyOnUse == true
 }
 
@@ -670,6 +671,29 @@ test("after a deploy the app re-subscribes and re-schedules by itself on its nex
     assert app.subscriptions.any { it[1] == "lastCodeName" }
     assert app.scheduled.any { it.handler == "dailyHealthCheck" }
     assert app.state.initVersion == app.APP_VERSION
+}
+
+test("editing a code's name and PIN saves even if the hub draws another page in between") { app ->
+    // Bug 2026-12-11: renaming "Test XYZ" and changing its PIN did not save. Drawing any other
+    // page reset the editor, so the edits were wiped before Save read them.
+    FakeLock lock = setup(app)
+    app.clock = MON(9, 0); app.tick(); app.persist()
+    app.activePage([:])
+    Map p = app.hrefParams["edit_a"]
+    app.editPage(p)                                   // open Cleaner from the Active list
+    app.activePage([:])                               // the hub draws the parent page...
+    app.settings.e_name = "Cleaner Ann"               // ...the owner edits...
+    app.settings.e_pin = "9753"
+    app.editPage(p)                                   // ...and the hub redraws the editor
+    app.appButtonHandler("btnSave"); app.persist()
+    assert app.state.codes.a.name == "Cleaner Ann"
+    assert app.decrypt(app.state.codes.a.pin) == "9753"
+    assert lock.slots["100"].code == "9753"           // and the new PIN reaches the lock
+    // Clicking the same code again later opens it fresh.
+    app.settings.e_name = "scratch"
+    app.activePage([:])
+    app.editPage(app.hrefParams["edit_a"])
+    assert app.settings.e_name == "Cleaner Ann"
 }
 
 test("every page accepts the params map Hubitat passes when a nav button is clicked") { app ->

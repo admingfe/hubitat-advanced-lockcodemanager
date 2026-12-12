@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.4.0"
+@Field static final String APP_VERSION = "0.4.1"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -592,7 +592,7 @@ String fmt(Long ms) {
 def navRow(String current) {
     section {
         [["activePage", "Active"], ["inactivePage", "Inactive"], ["editPage", "Add code"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
-            href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 2, params: (p[0] == "editPage" ? [id: "new"] : [:]))
+            href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 2, params: (p[0] == "editPage" ? editLink("new") : [:]))
         }
     }
 }
@@ -628,7 +628,6 @@ String scheduleText(Map c) {
 }
 
 def activePage(params = null) {
-    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     if (!settings.locks) return settingsPage()
     boolean reveal = pinsShownOn("activePage")
     dynamicPage(name: "activePage", title: "Lock codes: active now", install: true, uninstall: true) {
@@ -642,7 +641,7 @@ def activePage(params = null) {
             active.each { Map c ->
                 Long nc = nextChange(c, t, zone)
                 String until = nc ? "until ${fmt(nc)}" : "no end"
-                href(name: "edit_${c.id}", page: "editPage", params: [id: c.id], title: "${c.name}  (slot ${c.slot})",
+                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
                      description: "${lockStatusText(c)} - ${until} - PIN ${pinText(c, reveal)}")
             }
         }
@@ -666,10 +665,9 @@ def activePage(params = null) {
 
 /**
  * PINs on a list page show only after its Show PINs button, and hide again once you go to any
- * other page. The edit page's own Show PIN is cleared the same way.
+ * other page. The edit page's own Show PIN is cleared when the editor loads a code.
  */
 boolean pinsShownOn(String page) {
-    state.revealPinId = null
     if (state.revealPage != page) state.revealPage = null
     return state.revealPage == page
 }
@@ -712,7 +710,6 @@ def otherCodesSection(boolean reveal) {
 }
 
 def inactivePage(params = null) {
-    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     boolean reveal = pinsShownOn("inactivePage")
     dynamicPage(name: "inactivePage", title: "Lock codes: not active now") {
         navRow("inactivePage")
@@ -729,7 +726,7 @@ def inactivePage(params = null) {
                     Long nc = nextChange(c, t, zone)
                     when = nc ? "turns on ${fmt(nc)}" : "not within the next week"
                 }
-                href(name: "edit_${c.id}", page: "editPage", params: [id: c.id], title: "${c.name}  (slot ${c.slot})",
+                href(name: "edit_${c.id}", page: "editPage", params: editLink(c.id as String), title: "${c.name}  (slot ${c.slot})",
                      description: "${lockNames(c)} - ${scheduleText(c)} - ${when} - PIN ${pinText(c, reveal)}")
             }
         }
@@ -737,7 +734,6 @@ def inactivePage(params = null) {
 }
 
 def logPage(params = null) {
-    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     pinsShownOn("")
     dynamicPage(name: "logPage", title: "Recent lock code events") {
         navRow("logPage")
@@ -750,7 +746,6 @@ def logPage(params = null) {
 }
 
 def settingsPage(params = null) {
-    state.editorParamsId = null   // leaving the editor: the next Add/Edit click starts fresh
     pinsShownOn("")
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
         navRow("settingsPage")
@@ -800,6 +795,7 @@ def loadIntoEditor(String id) {
     clearEditSettings()
     state.editingId = id
     pinsShownOn("")
+    state.revealPinId = null
     state.editErrors = []
     state.editSaved = false
     Map c = id == "new" ? null : (state.codes ?: [:])[id] as Map
@@ -827,12 +823,21 @@ def loadIntoEditor(String id) {
     }
 }
 
+/**
+ * Params for an Add/Edit link. Each drawing of a link gets a new marker `n`. Hubitat re-sends a
+ * page's params on every redraw (button press, submitOnChange), and may draw the parent page in
+ * between, so the editor reloads only when the marker changes: a real new click.
+ */
+Map editLink(String id) {
+    state.linkSeq = ((state.linkSeq ?: 0) as long) + 1
+    return [id: id, n: "${now()}-${state.linkSeq}"]
+}
+
 def editPage(params = null) {
-    // Hubitat re-sends the same params on every re-render (button press, submitOnChange), so load
-    // the editor only when arriving from another page or for a different code.
-    if (params?.id && params.id as String != state.editorParamsId) {
+    String key = params?.id ? "${params.id}|${params.n}" : null
+    if (key && key != state.editorKey) {
         loadIntoEditor(params.id as String)
-        state.editorParamsId = params.id as String
+        state.editorKey = key
     }
     String id = state.editingId ?: "new"
     Map existing = id == "new" ? null : (state.codes ?: [:])[id] as Map
