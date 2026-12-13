@@ -1232,6 +1232,28 @@ test("every page accepts the params map Hubitat passes when a nav button is clic
     ["activePage", "inactivePage", "logPage", "settingsPage", "editPage", "schedulesPage", "scheduleEditPage"].each { app."$it"([:]) }
 }
 
+test("Hubitat Package Manager files match the app: version, name, download link") { app ->
+    // HPM offers an update only when packageManifest.json's version changes, and installs the
+    // file at "location". A stale version or a wrong link means users silently never update.
+    def root = new File(args[0]).absoluteFile.parentFile.parentFile
+    def json = new groovy.json.JsonSlurper()
+    def manifest = json.parse(new File(root, "packageManifest.json"))
+    def repo = json.parse(new File(root, "repository.json"))
+    def raw = "https://raw.githubusercontent.com/admingfe/hubitat-advanced-lockcodemanager/main/"
+    def source = new File(args[0]).text
+    assert manifest.version == app.APP_VERSION
+    assert manifest.packageName == "Advanced Lock Code Manager"
+    assert manifest.apps.size() == 1
+    assert manifest.apps[0].name == "Advanced Lock Code Manager"
+    assert manifest.apps[0].namespace == "gfe"
+    assert manifest.apps[0].location == raw + "apps/AdvancedLockCodeManager.groovy"
+    assert source.contains('importUrl: "' + manifest.apps[0].location + '"')
+    assert manifest.apps[0].id ==~ /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
+    assert repo.packages.size() == 1
+    assert repo.packages[0].location == raw + "packageManifest.json"
+    assert repo.packages[0].category in ["Control", "Convenience", "Integrations", "Notifications", "Security", "Utility"]
+}
+
 // ------------------------------------------------------------------------------------
 
 failures.each { println it }

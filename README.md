@@ -31,6 +31,12 @@ The hub does the scheduling: it adds a code to the lock when the code's hours st
 
 ## Install
 
+**With Hubitat Package Manager (recommended, gives you updates):** in Hubitat Package Manager choose **Install**, then **From a URL**, and paste:
+`https://raw.githubusercontent.com/admingfe/hubitat-advanced-lockcodemanager/main/packageManifest.json`
+Then continue at step 2 below. HPM offers each new version under **Update**.
+
+**By hand:**
+
 1. In Hubitat, open **Apps code** (under For Developers), click **New App**, then **Import**, and paste:
    `https://raw.githubusercontent.com/admingfe/hubitat-advanced-lockcodemanager/main/apps/AdvancedLockCodeManager.groovy`
    Click **Import**, then **Save**. Or paste the file's contents by hand.

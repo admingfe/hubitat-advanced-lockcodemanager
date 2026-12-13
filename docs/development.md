@@ -61,7 +61,13 @@ HUBITAT_USERNAME=...
 HUBITAT_PASSWORD=...
 ```
 
+Login is a `POST /login` (username, password). The hub answers 302 and sets a `HUBSESSION` cookie when the login is good, and 200 with the login form again when it is not; the script stops with "Hub login failed" on a 200.
+
 This repo's `local.env` is separate from `C:\github_repos\gfe\local.env`, which belongs to the dashboard. The two share no credentials.
+
+## Releasing a version (Hubitat Package Manager)
+
+`packageManifest.json` and `repository.json` in the repo root describe the app to Hubitat Package Manager (HPM). HPM offers users an update only when the manifest's `version` changes, so when you change `APP_VERSION`, change `version`, `dateReleased` and `releaseNotes` in `packageManifest.json` in the same commit. A test fails if the manifest's version, name or download link does not match the app. Never change the app `id` in the manifest; HPM uses it to recognise installed copies.
 
 ## First install on the hub (one time)
 

@@ -1,0 +1,13 @@
+{
+  "author": "Going Fast Enough LLC",
+  "gitHubUrl": "https://github.com/admingfe/hubitat-advanced-lockcodemanager",
+  "packages": [
+    {
+      "name": "Advanced Lock Code Manager",
+      "category": "Security",
+      "location": "https://raw.githubusercontent.com/admingfe/hubitat-advanced-lockcodemanager/main/packageManifest.json",
+      "description": "Lock codes with their own schedules (days, times, date ranges), shared schedules, notify on use. Replaces the built-in Lock Code Manager.",
+      "tags": ["Locks", "Safety & Security", "Timers"]
+    }
+  ]
+}

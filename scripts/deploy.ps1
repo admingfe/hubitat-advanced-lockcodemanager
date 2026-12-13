@@ -37,8 +37,16 @@ if (Test-Path $localEnv) {
     $vars = @{}
     Get-Content $localEnv | Where-Object { $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*)$' } | ForEach-Object { $vars[$Matches[1]] = $Matches[2].Trim() }
     if ($vars["HUBITAT_USERNAME"]) {
-        Invoke-WebRequest -UseBasicParsing -WebSession $session -Method Post -Uri "$base/login" `
-            -Body @{ username = $vars["HUBITAT_USERNAME"]; password = $vars["HUBITAT_PASSWORD"]; submit = "Login" } | Out-Null
+        # A good login answers 302 (redirect to the home page) and sets HUBSESSION; a bad one
+        # answers 200 with the login form again. Follow no redirects so the two can be told apart.
+        # PowerShell 5.1 reports the unfollowed redirect as an error but still returns the response.
+        $login = Invoke-WebRequest -UseBasicParsing -WebSession $session -Method Post -Uri "$base/login" -MaximumRedirection 0 `
+            -Body @{ username = $vars["HUBITAT_USERNAME"]; password = $vars["HUBITAT_PASSWORD"]; submit = "Login" } -ErrorAction SilentlyContinue
+        if (-not $login -or [int]$login.StatusCode -ne 302) {
+            Write-Host "Hub login failed: check HUBITAT_USERNAME and HUBITAT_PASSWORD in local.env." -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "Logged in to the hub." -ForegroundColor Green
     }
 }
 
