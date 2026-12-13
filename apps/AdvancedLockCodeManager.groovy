@@ -4,8 +4,12 @@
  * Adds a lock code when its schedule window opens and deletes it when the window closes.
  * The lock does no scheduling; the hub does. All codes live in this app's state, PINs encrypted.
  *
- * Safety rules (see docs/spec.md):
- *  - Only slots inside the reserved range are ever touched. Keep the master code outside it.
+ * https://github.com/admingfe/hubitat-advanced-lockcodemanager
+ * Copyright (c) 2026 Going Fast Enough LLC. MIT licence, see LICENSE.
+ *
+ * Safety rules (see docs/architecture.md):
+ *  - Only slots the app owns are ever changed: its own codes, imported codes, and the check slot.
+ *    A slot holding a code the app does not manage is never deleted or overwritten.
  *  - Never log a PIN. Show one only when the owner clicks Show PIN(s); it hides again on leaving the page.
  *  - One command per lock at a time; each is confirmed against the lock's lockCodes before the next.
  */
@@ -40,7 +44,8 @@ definition(
     category: "Safety & Security",
     singleThreaded: true,
     iconUrl: "",
-    iconX2Url: ""
+    iconX2Url: "",
+    importUrl: "https://raw.githubusercontent.com/admingfe/hubitat-advanced-lockcodemanager/main/apps/AdvancedLockCodeManager.groovy"
 )
 
 preferences {
