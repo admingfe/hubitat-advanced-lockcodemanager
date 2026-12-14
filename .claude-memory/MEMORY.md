@@ -3,3 +3,4 @@
 - [reference_hubitat_page_redraws](reference_hubitat_page_redraws.md) - Hubitat redraws pages with the same params and draws the parent page mid-submit; use a one-off marker in href params
 - [Button before values](reference_hubitat_button_before_values.md) - hub UI posts button click before typed text; defer Save to the next render
 - [decrypt is slow](reference_hubitat_decrypt_slow.md) - ~0.5 s per decrypt() on C-7; cache PINs in a static map; don't name a method notifyAll
+- [device fullJson](reference_hubitat_device_fulljson.md) - /device/fullJson/<id> shows last-change dates and apps using a device; events endpoint 404s
