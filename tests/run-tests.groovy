@@ -1243,6 +1243,7 @@ test("Hubitat Package Manager files match the app: version, name, download link"
     def source = new File(args[0]).text
     assert manifest.version == app.APP_VERSION
     assert manifest.packageName == "Advanced Lock Code Manager"
+    assert manifest.communityLink.startsWith("https://community.hubitat.com/t/")
     assert manifest.apps.size() == 1
     assert manifest.apps[0].name == "Advanced Lock Code Manager"
     assert manifest.apps[0].namespace == "gfe"

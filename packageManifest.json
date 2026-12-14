@@ -4,6 +4,7 @@
   "version": "0.7.6",
   "minimumHEVersion": "2.5.0",
   "dateReleased": "2026-12-12",
+  "communityLink": "https://community.hubitat.com/t/release-beta-advanced-lock-code-manager-a-schedule-for-each-lock-code/168138",
   "documentationLink": "https://github.com/admingfe/hubitat-advanced-lockcodemanager#readme",
   "releaseNotes": "First public release: lock codes with their own schedules, shared schedules, import of existing codes in place, notify on use, daily lock check.",
   "apps": [

@@ -79,6 +79,10 @@ powershell -File scripts\deploy.ps1                              # tests, then u
 
 The deploy script uses undocumented hub endpoints and is set up for the maintainer's hub; see docs/development.md.
 
+## Questions and feedback
+
+Ask in the [Hubitat Community thread](https://community.hubitat.com/t/release-beta-advanced-lock-code-manager-a-schedule-for-each-lock-code/168138), or open an issue on GitHub.
+
 ## Licence
 
 [MIT](LICENSE). Copyright (c) 2026 Going Fast Enough LLC.

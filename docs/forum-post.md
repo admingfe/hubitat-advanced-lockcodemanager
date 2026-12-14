@@ -1,6 +1,6 @@
 # Hubitat Community forum drafts
 
-Drafts for announcing the app on community.hubitat.com. Kept here so a later release post can start from them. Paste the text under each heading as is; the forum takes Markdown.
+The release post for community.hubitat.com, kept here so a later release post can start from it.
 
 ## 1. Release thread
 
@@ -41,20 +41,6 @@ Then Apps > Add User App > Advanced Lock Code Manager. If another app manages th
 
 Code, docs and issues: https://github.com/admingfe/hubitat-advanced-lockcodemanager (MIT licence).
 
-## 2. Reply: "Lock code by time of day" (2019)
+Posted 2026-12-14: https://community.hubitat.com/t/release-beta-advanced-lock-code-manager-a-schedule-for-each-lock-code/168138
 
-https://community.hubitat.com/t/lock-code-by-time-of-day/22115
-
-> For anyone who finds this thread later: I've released an app that does this, repeating hours per code (including overnight), shared schedules, and date ranges. It adds and removes the code on the hub's schedule, so the lock needs no schedule support. Beta, tested on a Yale Z-Wave lock: [link to the release thread]
-
-## 3. Reply: "Feature request: Lock Code Manager"
-
-https://community.hubitat.com/t/feature-request-lock-code-manager/104667
-
-> In case it helps anyone still looking for repeating schedules (the every-other-week cleaning crew case): I've released a community app with a schedule for each code, shared schedules, and start and end dates. Details and install: [link to the release thread]
-
-## 4. Reply: "Lock Code Manager deleting scheduled codes" (2025)
-
-https://community.hubitat.com/t/lock-code-manager-deleting-scheduled-codes/151616
-
-> If you want an alternative for date-limited guest codes: I've released a community app that keeps every code in its own list, puts it on the lock when its dates and hours start, and takes it off when they end. A turned-off code stays in the app for next time. Beta, tested on a Yale Z-Wave lock: [link to the release thread]
+Replies to the older threads that asked for this were planned, but those threads are closed to replies.
