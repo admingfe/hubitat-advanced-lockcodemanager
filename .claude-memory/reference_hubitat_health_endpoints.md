@@ -11,6 +11,12 @@ Work (JSON unless noted): `/logs/past/json` (about 4 days of log lines, tab-sepa
 
 404: `/hub2/zwaveInfo`, `/hub2/zigbeeInfo`, `/hub/stats`, `/logs/stats/json`.
 
-Removing an installed app: the delete call is not in the page's scripts, so it was done with the app page's Remove button in Chrome (already logged in). It asks a second time when the app owns child devices, and removes them too.
+Delete calls, found by watching Chrome's network tab while clicking (they are in lazy-loaded UI chunks, not the page scripts):
+- driver code: `GET /driver/editor/deleteJson/<id>` returns `{"status":true}`;
+- app code: `GET /app/edit/deleteJson/<id>`;
+- installed app (and its child apps and devices): `GET /installedapp/delete/<id>`. A disabled app hides Remove on its page; use the status page `/installedapp/status/<id>` instead;
+- backup download: `GET /hub/backupDB?fileName=latest` makes a fresh backup and returns it.
+
+Removing a Zigbee device that has been dead for a long time: "Zigbee Exclude and Remove" waits about 20 s, then removes it anyway.
 
 Git Bash rewrites a leading `/path` argument into `C:/Program Files/Git/path`; prefix `MSYS_NO_PATHCONV=1` when passing hub paths to a PowerShell script.
