@@ -65,6 +65,12 @@ Login is a `POST /login` (username, password). The hub answers 302 and sets a `H
 
 This repo's `local.env` is separate from `C:\github_repos\gfe\local.env`, which belongs to the dashboard. The two share no credentials.
 
+## Off-hub backups
+
+The hub keeps its nightly backups on the hub, so a dead hub loses them too. `scripts/backup-hub.ps1` calls `GET /hub/backupDB?fileName=latest`, which makes a fresh backup and returns it (about 2 MB, about 20 s). It checks the file really is a backup (an H2 database dump, not a login page), saves it under `%USERPROFILE%\HubitatBackups` by default, keeps the newest 30, and writes each result to `backup.log` there. Exit code 1 means it failed.
+
+`scripts/install-backup-task.ps1` registers the Windows scheduled task "Hubitat hub backup" (daily 4:30 AM, catches up if the PC was off) and runs it once. Install it on one always-on PC on the hub's network. To restore: Settings > Backup and Restore > Restore on the new hub.
+
 ## Releasing a version (Hubitat Package Manager)
 
 `packageManifest.json` and `repository.json` in the repo root describe the app to Hubitat Package Manager (HPM). HPM offers users an update only when the manifest's `version` changes, so when you change `APP_VERSION`, change `version`, `dateReleased` and `releaseNotes` in `packageManifest.json` in the same commit. A test fails if the manifest's version, name or download link does not match the app. Never change the app `id` in the manifest; HPM uses it to recognise installed copies.
