@@ -24,7 +24,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.6"
+@Field static final String APP_VERSION = "0.7.7"
 @Field static final int MAX_ATTEMPTS = 3
 @Field static final int CONFIRM_TIMEOUT_SEC = 45
 @Field static final int RETRY_AFTER_FAIL_MIN = 60
@@ -677,7 +677,7 @@ String fmtTime(Long ms) {
  */
 String rowColorStyle(Map worksById) {
     String css = worksById.collect { id, works ->
-        "button[name^='_action_href_edit_${id}|']{background-color:${works ? '#d9f2d9' : '#c8c8c8'} !important}"
+        "button[name^='_action_href_edit_${id}|']{background-color:${works ? 'rgba(46,125,50,0.35)' : 'rgba(128,128,128,0.3)'} !important}"
     }.join("")
     return "<style>${css}</style>"
 }
@@ -725,7 +725,7 @@ String codeLockStatus(Map c, def lock) {
     Map op = (state.inflight ?: [:])[lid] as Map
     if (op && (op.slot as int) == slot) return "sending (try ${op.attempts} of ${MAX_ATTEMPTS})"
     if (((state.queue ?: [:])[lid] ?: []).any { (it.slot as int) == slot }) return "waiting to send"
-    if (failedEntry(lid, slot)) return "<span style='color:#b00'>FAILED: the lock did not accept it, retrying hourly</span>"
+    if (failedEntry(lid, slot)) return "<span style='color:#e53935'>FAILED: the lock did not accept it, retrying hourly</span>"
     Map have = parseLockCodes(lock.currentValue("lockCodes") as String)[slot] as Map
     return have ? "on the lock" : "not on the lock yet"
 }
@@ -811,13 +811,13 @@ def activePage(params = null) {
         (settings.locks ?: []).each { l ->
             Map h = (state.health ?: [:])[l.id as String] as Map
             if (h?.ok == false) section {
-                paragraph "<span style='color:#b00'><b>${l.displayName} is not accepting code changes</b> (daily check ${fmt(h.t as Long)}). Codes already on it still work. Pull its batteries for 30 seconds, then press Retry now.</span>"
+                paragraph "<span style='color:#e53935'><b>${l.displayName} is not accepting code changes</b> (daily check ${fmt(h.t as Long)}). Codes already on it still work. Pull its batteries for 30 seconds, then press Retry now.</span>"
                 input "btnRetry", "button", title: "Retry now"
             }
         }
         boolean unhealthy = (state.health ?: [:]).values().any { it?.ok == false }
         if (!unhealthy && (state.failed ?: [:]).values().any { it }) section {
-            paragraph "<span style='color:#b00'>The lock did not accept some changes. The app retries every ${RETRY_AFTER_FAIL_MIN} minutes.</span>"
+            paragraph "<span style='color:#e53935'>The lock did not accept some changes. The app retries every ${RETRY_AFTER_FAIL_MIN} minutes.</span>"
             input "btnRetry", "button", title: "Retry now"
         }
         otherCodesSection(reveal)
@@ -1194,8 +1194,8 @@ Map editLink(String id) {
  * the hub keeps the scroll position and a message only at the top goes unseen.
  */
 String saveResultText(List errs, boolean saved, String savedNote) {
-    if (errs) return "<div style='background:#fde8e8;border-left:4px solid #b00;padding:6px 10px;color:#b00'><b>Not saved.</b><br>${errs.join('<br>')}</div>"
-    if (saved) return "<div style='background:#e3f5e3;border-left:4px solid #2e7d32;padding:6px 10px'><b>Saved.</b> ${savedNote}</div>"
+    if (errs) return "<div style='background:rgba(229,57,53,0.18);border-left:4px solid #e53935;color:#e53935;padding:6px 10px'><b>Not saved.</b><br>${errs.join('<br>')}</div>"
+    if (saved) return "<div style='background:rgba(46,125,50,0.2);border-left:4px solid #2e7d32;padding:6px 10px'><b>Saved.</b> ${savedNote}</div>"
     return ""
 }
 
@@ -1411,7 +1411,7 @@ def setNotice(String text, boolean error) {
 def noticeSection() {
     Map n = state.notice as Map
     if (!n || now() - ((n.at ?: 0) as long) >= 15000L) return
-    String style = n.error ? "background:#fde8e8;border-left:4px solid #b00;color:#b00" : "background:#e3f5e3;border-left:4px solid #2e7d32"
+    String style = n.error ? "background:rgba(229,57,53,0.18);border-left:4px solid #e53935;color:#e53935" : "background:rgba(46,125,50,0.2);border-left:4px solid #2e7d32"
     section { paragraph "<div style='${style};padding:6px 10px'><b>${htmlEscape(n.text as String)}</b></div>" }
 }
 

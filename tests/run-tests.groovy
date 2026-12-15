@@ -555,10 +555,10 @@ test("Active rows are green when the PIN works now, darker grey when not") { app
     setup(app)
     app.clock = MON(7, 0)
     app.rendered.clear(); app.activePage([:])
-    assert app.rendered.any { it.contains("_action_href_edit_a|") && it.contains("#c8c8c8") }
+    assert app.rendered.any { it.contains("_action_href_edit_a|") && it.contains("rgba(128,128,128,0.3)") }
     app.clock = MON(9, 0)
     app.rendered.clear(); app.activePage([:])
-    assert app.rendered.any { it.contains("_action_href_edit_a|") && it.contains("#d9f2d9") }
+    assert app.rendered.any { it.contains("_action_href_edit_a|") && it.contains("rgba(46,125,50,0.35)") }
 }
 
 def importSetup = { app ->
@@ -1256,6 +1256,15 @@ test("Hubitat Package Manager files match the app: version, name, download link"
 }
 
 // ------------------------------------------------------------------------------------
+
+
+test("pages read in the hub's dark theme: no opaque light backgrounds, no dark red text") { app ->
+    // The dark theme draws text white, so a pale background made it unreadable, and #b00 text is
+    // too dark on the dark page (seen in Battery Monitor, 2026-12-14). Use rgba tints and #e53935.
+    String src = new File(args[0]).getText("UTF-8")
+    assert !(src =~ /background(-color)?:\s*#/)
+    ["#fde8e8", "#e3f5e3", "#d9f2d9", "#c8c8c8", "color:#b00", "solid #b00"].each { assert !src.contains(it) }
+}
 
 failures.each { println it }
 println "${passed} passed, ${failures.size()} failed"

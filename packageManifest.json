@@ -1,12 +1,12 @@
 {
   "packageName": "Advanced Lock Code Manager",
   "author": "Going Fast Enough LLC",
-  "version": "0.7.6",
+  "version": "0.7.7",
   "minimumHEVersion": "2.5.0",
-  "dateReleased": "2026-12-12",
+  "dateReleased": "2026-12-14",
   "communityLink": "https://community.hubitat.com/t/release-beta-advanced-lock-code-manager-a-schedule-for-each-lock-code/168138",
   "documentationLink": "https://github.com/admingfe/hubitat-advanced-lockcodemanager#readme",
-  "releaseNotes": "First public release: lock codes with their own schedules, shared schedules, import of existing codes in place, notify on use, daily lock check.",
+  "releaseNotes": "0.7.7: pages are readable in the hub's dark theme (row colours, notices and warnings).",
   "apps": [
     {
       "id": "94b88dee-16fe-4797-975f-b4b7683eda2e",
