@@ -11,4 +11,4 @@ On firmware 2.5.3.149, after hub login (as in `scripts/deploy.ps1`):
 
 The older form-encoded body (`id`, `method`, `arg[1]`, `argType.1`) returns HTTP 500 and runs nothing. Verify by reading the attribute back with `/device/fullJson/<id>`.
 
-Used 2026-12-14 to send a test notification to a phone's Mobile App Device. Related: [[reference_hubitat_device_fulljson]]
+Used 2026-12-15 to send a test notification to a phone's Mobile App Device. Related: [[reference_hubitat_device_fulljson]]
