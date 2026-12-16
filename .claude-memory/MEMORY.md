@@ -5,5 +5,6 @@
 - [decrypt is slow](reference_hubitat_decrypt_slow.md) - ~0.5 s per decrypt() on C-7; cache PINs in a static map; don't name a method notifyAll
 - [device fullJson](reference_hubitat_device_fulljson.md) - /device/fullJson/<id> shows last-change dates and apps using a device; events endpoint 404s
 - [Android local network permission](reference_android_local_network_permission.md) - phone on home Wi-Fi cannot open hub: ERR_LOCAL_NETWORK_PERMISSION_MISSING; grant per-app local network access
+- [runmethod JSON](reference_hubitat_runmethod_json.md) - run a device command by script: POST /device/runmethod JSON {id, method, args:[{value,type}]}; form body 500s
 - [Hub health endpoints](reference_hubitat_health_endpoints.md) - read endpoints for logs/devices/apps/radios/backups on 2.5.3; remove apps via the UI button
 - [Hue lights on the hub](project_hub_hue_lights.md) - built-in Hue integration app 195 on a v2 bridge, 6 colour bulbs, existing stairs/scene rules
