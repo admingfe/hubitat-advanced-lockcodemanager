@@ -54,6 +54,8 @@ Add a test for every bug before fixing it.
 
 It talks plain HTTP: the hub has no trusted certificate, and the traffic stays on the local network.
 
+**Moving an older machine:** clones made before 2026-12-17 sit at `C:\github_repos\gfe\hubitat-*`. Run `git -C C:\github_repos\gfe\hubitat-advanced-lockcodemanager pull` and then `powershell -ExecutionPolicy Bypass -File C:\github_repos\gfe\hubitat-advanced-lockcodemanager\scripts\move-to-hubitat-folder.ps1`: it moves all four repos and the hub login into `C:\github_repos\gfe\hubitat\`.
+
 **Hub login:** the hub has security turned on. Every script reads the login from the first `local.env` that has `HUBITAT_USERNAME`: this repo's, then the shared `C:\github_repos\gfe\hubitat\local.env` (the parent folder, one hub login for all four Hubitat repos), then the old `..\hubitat-advanced-lockcodemanager\local.env` on machines not yet moved. All are outside git. Format:
 
 ```
