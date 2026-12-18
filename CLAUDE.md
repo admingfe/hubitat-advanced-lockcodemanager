@@ -18,4 +18,4 @@ A Hubitat app (one Groovy file) that schedules lock codes by day and time. It be
 - **Gates:** `powershell -File scripts\test.ps1` (also the pre-commit hook).
 - **Bringing in origin:** rebase is fine; one worker.
 - **Deploy:** `powershell -File scripts\deploy.ps1` after the push. It reports the hub's new code version; that number is the deploy check.
-- **Hub backups:** `scripts\backup-hub.ps1` downloads a hub backup; `scripts\install-backup-task.ps1` schedules it nightly. Install the task on the workstation only, never on the laptop. It needs `local.env` on that machine, typed by the owner.
+- **Hub backups:** `scripts\backup-hub.ps1` downloads a hub backup; `scripts\install-backup-task.ps1` schedules it nightly. Install the task on the workstation only, never on the laptop. It needs the hub login in `C:\github_repos\gfe\hubitat\local.env` on that machine.

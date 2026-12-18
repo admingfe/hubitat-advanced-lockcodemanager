@@ -69,6 +69,7 @@ try {
 
     Write-Host "[4/4] Hub credentials..." -ForegroundColor Cyan
     if (Test-Path (Join-Path $repoRoot "local.env")) { Write-Host "local.env: present" }
+    elseif (Test-Path (Join-Path (Split-Path -Parent $repoRoot) "local.env")) { Write-Host "local.env: using the shared hub login in ..\local.env" }
     else { Write-Host "local.env: none (only needed if hub login is turned on; see docs\development.md)" }
 
     Write-Host "=== bootstrap complete ===" -ForegroundColor Green

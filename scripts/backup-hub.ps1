@@ -31,7 +31,11 @@ function Write-Log([string]$msg) {
 $partial = Join-Path $Destination "download.partial"
 try {
     $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-    $localEnv = Join-Path $repoRoot "local.env"
+    # Hub login: the first local.env with HUBITAT_USERNAME, looking in this repo, then the shared
+    # C:\github_repos\gfe\hubitat\local.env, then the old lock manager repo copy (machines not yet moved).
+    $localEnv = @((Join-Path $repoRoot "local.env"), (Join-Path (Split-Path -Parent $repoRoot) "local.env"), (Join-Path (Split-Path -Parent $repoRoot) "hubitat-advanced-lockcodemanager\local.env")) |
+        Where-Object { (Test-Path $_) -and (Select-String -Path $_ -Pattern '^HUBITAT_USERNAME=.+' -Quiet) } | Select-Object -First 1
+    if (-not $localEnv) { $localEnv = Join-Path $repoRoot "local.env" }
     if (Test-Path $localEnv) {
         $vars = @{}
         Get-Content $localEnv | Where-Object { $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*)$' } | ForEach-Object { $vars[$Matches[1]] = $Matches[2].Trim() }
